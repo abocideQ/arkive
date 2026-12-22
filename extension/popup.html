@@ -12,7 +12,7 @@
         <span class="mark">A</span>
         <div>
           <div class="title">ARKIVE 书签栏同步</div>
-          <div class="sub">极速无感模式 · bookmarks.json</div>
+          <div class="sub" id="repo-badge">未配置 · 请导入同步码</div>
         </div>
       </div>
     </header>
@@ -32,34 +32,30 @@
       <button id="btn-undo" class="btn btn-danger" type="button" hidden>撤销上次覆盖</button>
     </section>
 
-    <section class="quick-import">
-      <div class="qi-head">
-        <span class="form-title">快速导入设置同步码</span>
-        <label class="file-btn">上传二维码图<input id="imp-qr-file" type="file" accept="image/*" hidden /></label>
-      </div>
-      <div class="qi-hint">支持粘贴网页端 <code>ARKIVE1:...</code> 或直接按 <strong>Ctrl+V</strong> 粘贴二维码截图</div>
-      <textarea id="imp-code" rows="2" placeholder="粘贴 ARKIVE1:... 设置同步码"></textarea>
-      <div class="qi-row">
-        <input id="imp-pwd" type="password" placeholder="主密码（仅解密用，不保存）" />
-        <button id="btn-imp-apply" class="btn btn-primary" type="button">解密填入</button>
-      </div>
-      <div class="status-err" id="imp-err" hidden></div>
-    </section>
-
-    <form id="cfg-form" class="form">
-      <div class="form-title">GitHub 私有库配置</div>
-      <div class="grid-2">
-        <label>用户名<input id="f-owner" type="text" placeholder="your-username" required /></label>
-        <label>私有库<input id="f-repo" type="text" placeholder="arkive-vault" required /></label>
-      </div>
-      <div class="grid-2">
-        <label>分支<input id="f-branch" type="text" value="main" required /></label>
-        <label>Fine-grained PAT<input id="f-pat" type="password" placeholder="github_pat_..." required /></label>
-      </div>
+    <section class="prefs-box">
       <label class="toggle"><input id="f-startup" type="checkbox" checked /> 每次打开浏览器自动同步（新覆盖旧）</label>
       <label class="toggle"><input id="f-onchange" type="checkbox" checked /> 修改书签栏 4 秒后自动静默上传</label>
-      <button id="btn-save" class="btn btn-ghost" type="submit">保存配置</button>
-    </form>
+    </section>
+
+    <section id="configured-bar" class="configured-bar" hidden>
+      <button id="btn-reimport" class="btn btn-ghost" type="button">重新导入同步码</button>
+      <button id="btn-clear-cfg" class="btn btn-danger" type="button">清除配置</button>
+    </section>
+
+    <section id="quick-import-box" class="quick-import">
+      <div class="qi-head">
+        <span class="form-title">导入书签同步码 / 二维码</span>
+        <label class="file-btn">上传二维码图<input id="imp-qr-file" type="file" accept="image/*" hidden /></label>
+      </div>
+      <div class="qi-hint">支持网页端「扩展免密同步码」（<code>ARKIVEBM:</code> 免密秒配，可直接 <strong>Ctrl+V</strong> 贴截图）或加密同步码（<code>ARKIVE1:</code>）</div>
+      <textarea id="imp-code" rows="2" placeholder="粘贴 ARKIVEBM:... 或 ARKIVE1:..."></textarea>
+      <div id="imp-pwd-row" class="qi-row" hidden>
+        <input id="imp-pwd" type="password" placeholder="输入主密码（仅解密用，不保存）" />
+        <button id="btn-imp-apply" class="btn btn-primary" type="button">解密填入</button>
+      </div>
+      <button id="btn-imp-direct" class="btn btn-primary" type="button" hidden>确认导入</button>
+      <div class="status-err" id="imp-err" hidden></div>
+    </section>
   </div>
   <script src="jsQR.js"></script>
   <script src="sync-core.js"></script>

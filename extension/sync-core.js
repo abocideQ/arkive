@@ -4,6 +4,7 @@
   const API_BASE = 'https://api.github.com';
   const FILE_PATH = 'bookmarks.json';
   const SETUP_PREFIX = 'ARKIVE1:';
+  const BOOKMARK_SETUP_PREFIX = 'ARKIVEBM:';
   const DEFAULT_ITERATIONS = 600000;
 
   function utf8ToBytes(str) {
@@ -38,6 +39,28 @@
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
+  }
+
+  function decodeBookmarkSetupCode(code) {
+    const trimmed = String(code || '').trim();
+    if (!trimmed.startsWith(BOOKMARK_SETUP_PREFIX)) {
+      throw new Error('INVALID_SETUP_CODE');
+    }
+    let payload;
+    try {
+      payload = JSON.parse(bytesToUtf8(base64ToBytes(trimmed.slice(BOOKMARK_SETUP_PREFIX.length))));
+    } catch (_err) {
+      throw new Error('INVALID_SETUP_CODE');
+    }
+    if (!payload || !payload.owner || !payload.repo || !payload.pat) {
+      throw new Error('INVALID_SETUP_CODE');
+    }
+    return {
+      owner: String(payload.owner).trim(),
+      repo: String(payload.repo).trim(),
+      branch: String(payload.branch || 'main').trim(),
+      pat: String(payload.pat).trim()
+    };
   }
 
   async function decodeSetupCode(code, password) {
@@ -251,6 +274,8 @@
 
   const api = {
     FILE_PATH: FILE_PATH,
+    BOOKMARK_SETUP_PREFIX: BOOKMARK_SETUP_PREFIX,
+    decodeBookmarkSetupCode: decodeBookmarkSetupCode,
     decodeSetupCode: decodeSetupCode,
     extractBarNodes: extractBarNodes,
     canonicalizeBar: canonicalizeBar,

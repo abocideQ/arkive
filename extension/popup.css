@@ -39,6 +39,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .title {
@@ -49,7 +50,8 @@ body {
 
 .sub {
   font-size: 11px;
-  color: #737373;
+  color: #a3a3a3;
+  word-break: break-all;
 }
 
 .status-card {
@@ -84,7 +86,8 @@ body {
   gap: 8px;
 }
 
-.btn-row {
+.btn-row,
+.configured-bar {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
@@ -127,22 +130,39 @@ body {
   color: #ff4d4f;
 }
 
-.form {
+.prefs-box {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid #262626;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #0a0a0a;
+  border: 1px solid #262626;
+  border-radius: 8px;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #ffffff;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .quick-import {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   padding: 10px;
   background: #0a0a0a;
   border: 1px solid #262626;
   border-radius: 8px;
+}
+
+.form-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
 }
 
 .qi-head {
@@ -154,13 +174,13 @@ body {
 
 .qi-hint {
   font-size: 11px;
-  color: #737373;
-  line-height: 1.4;
+  color: #a3a3a3;
+  line-height: 1.45;
 }
 
 .qi-hint code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  color: #d4d4d4;
+  color: #ffffff;
 }
 
 .qi-row {
@@ -171,12 +191,23 @@ body {
 .qi-row input {
   flex: 1;
   min-width: 0;
+  padding: 7px 8px;
+  background: #000000;
+  color: #ffffff;
+  border: 1px solid #262626;
+  border-radius: 6px;
+  font-size: 12px;
+  outline: none;
+}
+
+.qi-row input:focus {
+  border-color: #ffffff;
 }
 
 .file-btn {
   display: inline-flex;
   align-items: center;
-  padding: 3px 8px;
+  padding: 4px 8px;
   border: 1px solid #262626;
   border-radius: 5px;
   font-size: 11px;
@@ -190,7 +221,7 @@ body {
 
 textarea {
   width: 100%;
-  padding: 6px 8px;
+  padding: 7px 8px;
   background: #000000;
   color: #ffffff;
   border: 1px solid #262626;
@@ -203,49 +234,4 @@ textarea {
 
 textarea:focus {
   border-color: #ffffff;
-}
-
-.form-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: #a3a3a3;
-}
-
-.grid-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-label {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
-  color: #a3a3a3;
-}
-
-input[type="text"],
-input[type="password"] {
-  width: 100%;
-  padding: 7px 8px;
-  background: #000000;
-  color: #ffffff;
-  border: 1px solid #262626;
-  border-radius: 6px;
-  font-size: 12px;
-  outline: none;
-}
-
-input:focus {
-  border-color: #ffffff;
-}
-
-.toggle {
-  flex-direction: row;
-  align-items: center;
-  gap: 6px;
-  color: #ffffff;
-  font-size: 12px;
-  cursor: pointer;
 }

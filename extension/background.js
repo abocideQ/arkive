@@ -332,6 +332,31 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       sendResponse({ ok: true });
       return;
     }
+    if (msg.type === 'UPDATE_PREFS') {
+      const { cfg } = await loadState();
+      if (cfg) {
+        await setStorage({
+          [STORAGE_KEYS.CFG]: Object.assign({}, cfg, {
+            autoSyncOnStartup: msg.autoSyncOnStartup !== false,
+            autoSyncOnChange: msg.autoSyncOnChange !== false
+          })
+        });
+      }
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'CLEAR_CONFIG') {
+      await chrome.storage.local.remove([STORAGE_KEYS.CFG]);
+      await saveMeta({
+        localSha: null,
+        localUpdatedAt: '',
+        localDirty: false,
+        lastAction: '已清除配置，请导入同步码',
+        lastError: ''
+      });
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.type === 'SYNC_NOW') {
       sendResponse(await smartSync('手动同步'));
       return;

@@ -73,12 +73,19 @@ function decodeImageBlobToQr(blob) {
   });
 }
 
+let forceShowImport = false;
+
 async function refreshUI() {
   const res = await send({ type: 'GET_STATE' });
   if (!res.ok) return;
   const { cfg, meta, backup } = res.state;
+  const isConfigured = !!(cfg && cfg.owner && cfg.repo && cfg.pat);
 
-  $('status-action').textContent = (meta && meta.lastAction) || '未同步';
+  $('repo-badge').textContent = isConfigured
+    ? ('已绑定 ' + cfg.owner + '/' + cfg.repo)
+    : '未配置 · 请导入同步码';
+
+  $('status-action').textContent = (meta && meta.lastAction) || (isConfigured ? '已就绪' : '未配置');
   $('status-time').textContent = '上次同步：' + fmt(meta && meta.lastSyncAt);
   const errEl = $('status-err');
   if (meta && meta.lastError) {
@@ -89,12 +96,10 @@ async function refreshUI() {
   }
 
   $('btn-undo').hidden = !(backup && Array.isArray(backup.bar));
+  $('configured-bar').hidden = !isConfigured;
+  $('quick-import-box').hidden = isConfigured && !forceShowImport;
 
   if (cfg) {
-    $('f-owner').value = cfg.owner || '';
-    $('f-repo').value = cfg.repo || '';
-    $('f-branch').value = cfg.branch || 'main';
-    $('f-pat').value = cfg.pat || '';
     $('f-startup').checked = cfg.autoSyncOnStartup !== false;
     $('f-onchange').checked = cfg.autoSyncOnChange !== false;
   }
@@ -119,22 +124,103 @@ document.addEventListener('DOMContentLoaded', () => {
   refreshUI();
 
   const impErr = $('imp-err');
+  const impCode = $('imp-code');
+  const impPwdRow = $('imp-pwd-row');
+  const impDirectBtn = $('btn-imp-direct');
+
   function showImpErr(msg) {
     impErr.textContent = msg || '';
     impErr.hidden = !msg;
   }
 
+  async function saveDecodedPayload(payload) {
+    const cfg = {
+      owner: payload.owner,
+      repo: payload.repo,
+      branch: payload.branch || 'main',
+      pat: payload.pat,
+      autoSyncOnStartup: $('f-startup').checked,
+      autoSyncOnChange: $('f-onchange').checked
+    };
+    await send({ type: 'SAVE_CONFIG', cfg });
+    impCode.value = '';
+    $('imp-pwd').value = '';
+    impPwdRow.hidden = true;
+    impDirectBtn.hidden = true;
+    forceShowImport = false;
+    await refreshUI();
+    $('status-action').textContent = '已自动配置完成，可直接同步书签栏';
+    $('status-err').hidden = true;
+  }
+
+  async function inspectCodeInput(autoApplyBookmarkCode) {
+    showImpErr('');
+    const code = impCode.value.trim();
+    if (!code) {
+      impPwdRow.hidden = true;
+      impDirectBtn.hidden = true;
+      return;
+    }
+    if (code.startsWith('ARKIVEBM:')) {
+      impPwdRow.hidden = true;
+      if (autoApplyBookmarkCode) {
+        try {
+          const payload = ArkiveExt.decodeBookmarkSetupCode(code);
+          await saveDecodedPayload(payload);
+        } catch (_e) {
+          showImpErr('免密书签同步码格式无效');
+          impDirectBtn.hidden = false;
+        }
+      } else {
+        impDirectBtn.hidden = false;
+      }
+      return;
+    }
+    if (code.startsWith('ARKIVE1:')) {
+      impDirectBtn.hidden = true;
+      impPwdRow.hidden = false;
+      $('imp-pwd').focus();
+      return;
+    }
+    impPwdRow.hidden = true;
+    impDirectBtn.hidden = false;
+  }
+
   async function handleQrBlob(blob) {
     showImpErr('');
+    forceShowImport = true;
+    $('quick-import-box').hidden = false;
     try {
       const text = await decodeImageBlobToQr(blob);
-      $('imp-code').value = text;
-      $('status-action').textContent = '已识别设置同步码二维码，请输入主密码';
-      $('imp-pwd').focus();
+      impCode.value = text;
+      await inspectCodeInput(true);
     } catch (err) {
       showImpErr(err.message || '二维码识别失败');
     }
   }
+
+  impCode.addEventListener('input', () => {
+    const val = impCode.value.trim();
+    inspectCodeInput(val.startsWith('ARKIVEBM:'));
+  });
+
+  impDirectBtn.addEventListener('click', async () => {
+    showImpErr('');
+    const code = impCode.value.trim();
+    if (code.startsWith('ARKIVEBM:')) {
+      try {
+        await saveDecodedPayload(ArkiveExt.decodeBookmarkSetupCode(code));
+      } catch (_e) {
+        showImpErr('免密书签同步码格式无效');
+      }
+    } else if (code.startsWith('ARKIVE1:')) {
+      impDirectBtn.hidden = true;
+      impPwdRow.hidden = false;
+      $('imp-pwd').focus();
+    } else {
+      showImpErr('格式无效，请粘贴 ARKIVEBM: 或 ARKIVE1: 开头的同步码');
+    }
+  });
 
   $('imp-qr-file').addEventListener('change', (e) => {
     const f = e.target.files && e.target.files[0];
@@ -157,14 +243,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('btn-imp-apply').addEventListener('click', async () => {
     showImpErr('');
-    const code = $('imp-code').value.trim();
+    const code = impCode.value.trim();
     const pwd = $('imp-pwd').value;
-    if (!code) {
-      showImpErr('请先粘贴设置同步码或二维码截图');
-      return;
-    }
     if (!pwd) {
-      showImpErr('请输入主密码以解密设置同步码');
+      showImpErr('请输入主密码以解密同步码');
       $('imp-pwd').focus();
       return;
     }
@@ -176,24 +258,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!payload || !payload.owner || !payload.repo || !payload.pat) {
         throw new Error('设置同步码内容不完整');
       }
-      const cfg = {
-        owner: payload.owner,
-        repo: payload.repo,
-        branch: payload.branch || 'main',
-        pat: payload.pat,
-        autoSyncOnStartup: $('f-startup').checked,
-        autoSyncOnChange: $('f-onchange').checked
-      };
-      await send({ type: 'SAVE_CONFIG', cfg });
-      $('imp-code').value = '';
-      $('imp-pwd').value = '';
-      await refreshUI();
-      $('status-action').textContent = '已通过设置同步码自动配置完成';
-      $('status-err').hidden = true;
+      await saveDecodedPayload(payload);
     } catch (err) {
       let msg = err && err.message ? err.message : '解密失败';
       if (msg === 'INVALID_PASSWORD_OR_CORRUPT') msg = '主密码错误或设置同步码已损坏';
-      if (msg === 'INVALID_SETUP_CODE') msg = '格式无效（需以 ARKIVE1: 开头）';
+      if (msg === 'INVALID_SETUP_CODE') msg = '格式无效';
       showImpErr(msg);
     } finally {
       btn.disabled = false;
@@ -201,19 +270,27 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  $('cfg-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const cfg = {
-      owner: $('f-owner').value.trim(),
-      repo: $('f-repo').value.trim(),
-      branch: $('f-branch').value.trim() || 'main',
-      pat: $('f-pat').value.trim(),
+  const savePrefs = () => {
+    send({
+      type: 'UPDATE_PREFS',
       autoSyncOnStartup: $('f-startup').checked,
       autoSyncOnChange: $('f-onchange').checked
-    };
-    await send({ type: 'SAVE_CONFIG', cfg });
-    $('status-action').textContent = '配置已保存';
-    $('status-err').hidden = true;
+    });
+  };
+  $('f-startup').addEventListener('change', savePrefs);
+  $('f-onchange').addEventListener('change', savePrefs);
+
+  $('btn-reimport').addEventListener('click', () => {
+    forceShowImport = !forceShowImport;
+    $('quick-import-box').hidden = !forceShowImport;
+    if (forceShowImport) impCode.focus();
+  });
+
+  $('btn-clear-cfg').addEventListener('click', async () => {
+    if (!confirm('确认清除扩展中保存的 GitHub 同步配置？')) return;
+    forceShowImport = false;
+    await send({ type: 'CLEAR_CONFIG' });
+    await refreshUI();
   });
 
   $('btn-sync').addEventListener('click', () => runAction('btn-sync', 'SYNC_NOW', '同步中…'));

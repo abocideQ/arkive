@@ -1,4 +1,4 @@
-const CACHE_NAME = 'arkive-shell-v10';
+const CACHE_NAME = 'arkive-shell-v11';
 const APP_SHELL = [
   './',
   './index.html',

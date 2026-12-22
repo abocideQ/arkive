@@ -1909,6 +1909,7 @@
           '<p class="muted-text">将仓库配置与 Token 用你的主密码加密打包成口令与二维码。新设备扫码或粘贴后输入主密码即可接入，无需手抄 Token。</p>' +
           '<div class="row-gap">' +
             '<button id="btn-gen-device-code" class="btn btn-primary">生成设置同步码 / 二维码</button>' +
+            '<button id="btn-gen-bm-ext-code" class="btn btn-ghost">生成扩展免密同步码（书签专用）</button>' +
           '</div>' +
         '</section>' +
 
@@ -1996,6 +1997,7 @@
     });
 
     $('btn-gen-device-code').addEventListener('click', openDeviceCodeExportModal);
+    $('btn-gen-bm-ext-code').addEventListener('click', openBookmarkExtCodeModal);
     $('btn-change-master').addEventListener('click', openChangeMasterModal);
     $('btn-view-history').addEventListener('click', openHistoryModal);
 
@@ -2318,6 +2320,39 @@
 
     qrMod.renderQrToContainer(host.querySelector('#dev-qr-box'), code, { size: 240, ecLevel: 'L' });
     host.querySelector('#btn-copy-dev-code').addEventListener('click', function () {
+      copyText(code, true);
+    });
+  }
+
+  function openBookmarkExtCodeModal() {
+    const payload = {
+      owner: state.config.owner,
+      repo: state.config.repo,
+      branch: state.config.branch || 'main',
+      pat: state.pat
+    };
+    const code = 'ARKIVEBM:' + cryptoMod.bytesToBase64(cryptoMod.utf8ToBytes(JSON.stringify(payload)));
+
+    const host = openModal(
+      '<div class="modal-card modal-sm">' +
+        '<div class="modal-header">' +
+          '<h2>书签扩展免密同步码</h2>' +
+          '<button class="icon-btn" data-close-modal>✕</button>' +
+        '</div>' +
+        '<div class="modal-body center-col">' +
+          '<p class="muted-text">仅用于本机浏览器书签扩展贴图或粘贴，<strong>无需输入主密码</strong>即可 1 秒对接（含单库访问 Token，请勿外传；你的动态码与笔记仍受主密码强加密保护）。</p>' +
+          '<div id="bm-ext-qr-box"></div>' +
+          '<textarea id="bm-ext-code-text" rows="3" readonly class="mono" style="width:100%">' + esc(code) + '</textarea>' +
+          '<div class="modal-footer">' +
+            '<button type="button" id="btn-copy-bm-ext-code" class="btn btn-primary">复制免密同步码</button>' +
+            '<button type="button" class="btn btn-ghost" data-close-modal>关闭</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+
+    qrMod.renderQrToContainer(host.querySelector('#bm-ext-qr-box'), code, { size: 240, ecLevel: 'L' });
+    host.querySelector('#btn-copy-bm-ext-code').addEventListener('click', function () {
       copyText(code, true);
     });
   }
