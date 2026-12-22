@@ -49,8 +49,16 @@ async function findBookmarkBarNode() {
   if (!root || !Array.isArray(root.children) || root.children.length === 0) {
     throw new Error('未找到浏览器书签栏');
   }
-  const byType = root.children.find((c) => c.folderType === 'bookmarks-bar');
-  if (byType) return byType;
+  const bars = root.children.filter((c) => c.folderType === 'bookmarks-bar');
+  if (bars.length === 1) return bars[0];
+  if (bars.length > 1) {
+    // Chrome 134+ may expose both local and signed-in account bookmarks-bar; prefer active syncing or non-empty bar
+    const syncingBar = bars.find((c) => c.syncing === true);
+    if (syncingBar) return syncingBar;
+    const nonEmptyBar = bars.find((c) => Array.isArray(c.children) && c.children.length > 0);
+    if (nonEmptyBar) return nonEmptyBar;
+    return bars[0];
+  }
   const byId = root.children.find((c) => c.id === '1');
   if (byId) return byId;
   return root.children[0];
@@ -70,13 +78,15 @@ async function createNodesRecursively(parentId, nodes) {
     if (n.url) {
       await chrome.bookmarks.create({
         parentId: parentId,
-        title: n.title || n.url,
+        index: i,
+        title: n.title == null ? '' : String(n.title),
         url: n.url
       });
     } else if (Array.isArray(n.children)) {
       const folder = await chrome.bookmarks.create({
         parentId: parentId,
-        title: n.title || '文件夹'
+        index: i,
+        title: n.title == null ? '' : String(n.title)
       });
       await createNodesRecursively(folder.id, n.children);
     }
@@ -103,15 +113,15 @@ async function applyBarToBrowser(targetBarNodes, saveBackup) {
       });
     }
     const existing = barNode.children || [];
-    for (let i = 0; i < existing.length; i++) {
+    for (let i = existing.length - 1; i >= 0; i--) {
       await chrome.bookmarks.removeTree(existing[i].id);
     }
     await createNodesRecursively(barNode.id, ArkiveExt.canonicalizeBar(targetBarNodes));
   } finally {
-    // Small cooldown so trailing browser events don't echo-push
+    // Cooldown so trailing browser events don't echo-push
     setTimeout(() => {
       isApplyingRemote = false;
-    }, 600);
+    }, 1000);
   }
 }
 

@@ -1248,7 +1248,7 @@
           '<div class="item-card">' +
             '<div class="item-card-main">' +
               '<div class="item-title-row">' +
-                '<a class="item-link" href="' + esc(b.url) + '" target="_blank" rel="noopener noreferrer">' + esc(b.title) + '</a>' +
+                '<a class="item-link" href="' + esc(b.url) + '" target="_blank" rel="noopener noreferrer">' + esc(b.title || hostLabel) + '</a>' +
                 '<span class="tag-chip">' + esc(b.folder || '书签栏') + '</span>' +
               '</div>' +
               '<div class="item-url">' + esc(hostLabel) + ' · <span class="muted-text">' + esc(b.url) + '</span></div>' +
@@ -1310,28 +1310,24 @@
       e.target.value = '';
       if (!f) return;
       const text = await f.text();
-      const parsed = storeMod.parseNetscapeBookmarksHtml(text);
-      if (parsed.length === 0) {
+      const importedTree = storeMod.parseNetscapeBookmarksToTree(text);
+      if (storeMod.flattenBookmarkTree(importedTree).length === 0) {
         toast('未在 HTML 文件中解析到有效书签', 'error');
         return;
       }
       try {
         let addedCount = 0;
         const res = await commitBookmarksChange(function (draftBar) {
-          parsed.forEach(function (p) {
-            if (storeMod.addBookmarkToTree(draftBar, { title: p.title, url: p.url, folder: p.folder || '导入' })) {
-              addedCount++;
-            }
-          });
+          addedCount = storeMod.mergeBookmarkTrees(draftBar, importedTree);
           if (addedCount === 0) return false;
           return addedCount;
-        }, 'feat(arkive): import bookmarks');
+        }, 'feat(arkive): import bookmarks tree');
         if (!res.changed) {
           toast('文件中的所有书签均已存在');
           return;
         }
         renderBookmarksTab();
-        toast('已上传并导入 ' + addedCount + ' 条书签');
+        toast('已上传并导入 ' + addedCount + ' 条书签（保留完整文件夹层级）');
       } catch (err) {
         toast(err.message || '导入失败', 'error');
       }

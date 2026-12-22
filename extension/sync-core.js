@@ -98,7 +98,7 @@
         if (!node) continue;
         if (typeof node.url === 'string' && node.url.trim()) {
           out.push({
-            title: String(node.title || node.url).trim(),
+            title: node.title == null ? '' : String(node.title).trim(),
             url: node.url.trim()
           });
         } else if (Array.isArray(node.children)) {

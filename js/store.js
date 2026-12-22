@@ -196,28 +196,48 @@
       .replace(/&#x27;/g, "'");
   }
 
-  function parseNetscapeBookmarksHtml(htmlString) {
-    const src = String(htmlString || '');
-    const results = [];
-    const seenUrls = new Set();
+  function isRootBarFolderName(name) {
+    const lower = String(name || '').trim().toLowerCase();
+    return lower === '书签栏' || lower === '收藏夹栏' || lower === 'bookmarks bar' || lower === 'favorites bar' || lower === 'bookmarks toolbar';
+  }
 
-    // Tokenize <H3 ...>Folder</H3>, <DL>, </DL>, <A HREF="...">Title</A>
-    const tokenRegex = /<(H3)[^>]*>([\s\S]*?)<\/H3>|<(\/?DL)\b[^>]*>|<A\b([^>]*)>([\s\S]*?)<\/A>/gi;
-    const folderStack = [];
+  function parseNetscapeBookmarksToTree(htmlString) {
+    const src = String(htmlString || '');
+    const tokenRegex = /<H3\b([^>]*)>([\s\S]*?)<\/H3>|<(\/?DL)\b[^>]*>|<A\b([^>]*)>([\s\S]*?)<\/A>/gi;
+    const rootList = [];
+    const stack = [{ list: rootList, isBarRoot: false }];
     let pendingFolder = null;
     let match;
 
     while ((match = tokenRegex.exec(src)) !== null) {
-      if (match[1]) {
-        const folderName = decodeHtmlEntities(match[2].replace(/<[^>]+>/g, '').trim());
-        pendingFolder = folderName || null;
+      if (match[1] !== undefined) {
+        const attrs = match[1];
+        const title = decodeHtmlEntities(match[2].replace(/<[^>]+>/g, '').trim()) || '文件夹';
+        const isPersonalToolbar = /PERSONAL_TOOLBAR_FOLDER\s*=\s*"?true"?/i.test(attrs);
+        pendingFolder = {
+          title: title,
+          children: [],
+          isBarRoot: isPersonalToolbar || (stack.length <= 2 && isRootBarFolderName(title))
+        };
       } else if (match[3]) {
         const dlTag = match[3].toUpperCase();
         if (dlTag === 'DL') {
-          folderStack.push(pendingFolder || '');
-          pendingFolder = null;
+          if (pendingFolder) {
+            const parent = stack[stack.length - 1];
+            const folderNode = { title: pendingFolder.title, children: pendingFolder.children };
+            if (pendingFolder.isBarRoot) {
+              folderNode._isBarRoot = true;
+            }
+            parent.list.push(folderNode);
+            stack.push({ list: folderNode.children, isBarRoot: pendingFolder.isBarRoot });
+            pendingFolder = null;
+          } else {
+            // Outer wrapper <DL>
+            stack.push({ list: stack[stack.length - 1].list, isBarRoot: false, synthetic: true });
+          }
         } else if (dlTag === '/DL') {
-          if (folderStack.length > 0) folderStack.pop();
+          if (stack.length > 1) stack.pop();
+          pendingFolder = null;
         }
       } else if (match[4] !== undefined) {
         const attrs = match[4];
@@ -225,22 +245,62 @@
         const hrefMatch = attrs.match(/HREF\s*=\s*"([^"]+)"|HREF\s*=\s*'([^']+)'/i);
         const url = hrefMatch ? decodeHtmlEntities((hrefMatch[1] || hrefMatch[2] || '').trim()) : '';
         if (!url || !/^https?:\/\//i.test(url)) continue;
-        if (seenUrls.has(url)) continue;
-        seenUrls.add(url);
-
-        const title = decodeHtmlEntities(titleRaw.replace(/<[^>]+>/g, '').trim()) || url;
-        const folders = folderStack.filter(Boolean);
-        const folder = folders.length > 0 ? folders[folders.length - 1] : '导入';
-        results.push({
-          title: title,
-          url: url,
-          folder: folder,
-          description: '',
-          tags: folders.length > 1 ? [folders[0]] : []
-        });
+        const title = decodeHtmlEntities(titleRaw.replace(/<[^>]+>/g, '').trim());
+        stack[stack.length - 1].list.push({ title: title, url: url });
       }
     }
-    return results;
+
+    // Unwrap browser's root "书签栏 / Bookmarks bar" wrapper so its children sit at bar root
+    const out = [];
+    for (let i = 0; i < rootList.length; i++) {
+      const node = rootList[i];
+      if (node && node._isBarRoot && Array.isArray(node.children)) {
+        for (let j = 0; j < node.children.length; j++) {
+          out.push(node.children[j]);
+        }
+      } else if (node) {
+        if (node._isBarRoot !== undefined) delete node._isBarRoot;
+        out.push(node);
+      }
+    }
+    return canonicalizeBookmarkTree(out);
+  }
+
+  function mergeBookmarkTrees(targetNodes, incomingNodes) {
+    let addedCount = 0;
+    const incoming = Array.isArray(incomingNodes) ? incomingNodes : [];
+    for (let i = 0; i < incoming.length; i++) {
+      const inc = incoming[i];
+      if (!inc) continue;
+      if (typeof inc.url === 'string' && inc.url.trim()) {
+        const exists = targetNodes.find(function (n) { return n.url === inc.url; });
+        if (!exists) {
+          targetNodes.push({ title: inc.title == null ? '' : String(inc.title).trim(), url: inc.url.trim() });
+          addedCount++;
+        }
+      } else if (Array.isArray(inc.children)) {
+        let folder = targetNodes.find(function (n) { return Array.isArray(n.children) && n.title === inc.title; });
+        if (!folder) {
+          folder = { title: inc.title || '文件夹', children: [] };
+          targetNodes.push(folder);
+        }
+        addedCount += mergeBookmarkTrees(folder.children, inc.children);
+      }
+    }
+    return addedCount;
+  }
+
+  function parseNetscapeBookmarksHtml(htmlString) {
+    const tree = parseNetscapeBookmarksToTree(htmlString);
+    return flattenBookmarkTree(tree).map(function (item) {
+      return {
+        title: item.title || item.url,
+        url: item.url,
+        folder: item.folder,
+        description: '',
+        tags: []
+      };
+    });
   }
 
   // --- Safe localStorage wrappers ---
@@ -321,7 +381,7 @@
       if (!n || typeof n !== 'object') continue;
       if (typeof n.url === 'string' && n.url.trim()) {
         out.push({
-          title: String(n.title || n.url).trim(),
+          title: n.title == null ? '' : String(n.title).trim(),
           url: n.url.trim()
         });
       } else if (Array.isArray(n.children)) {
@@ -345,7 +405,7 @@
         const folder = curPrefix || '书签栏';
         list.push({
           id: folder + '||' + n.url.trim() + '||' + i,
-          title: String(n.title || n.url).trim(),
+          title: n.title == null ? '' : String(n.title).trim(),
           url: n.url.trim(),
           folder: folder
         });
@@ -528,6 +588,8 @@
     dedupeTotps: dedupeTotps,
     generatePassword: generatePassword,
     parseNetscapeBookmarksHtml: parseNetscapeBookmarksHtml,
+    parseNetscapeBookmarksToTree: parseNetscapeBookmarksToTree,
+    mergeBookmarkTrees: mergeBookmarkTrees,
     canonicalizeBookmarkTree: canonicalizeBookmarkTree,
     flattenBookmarkTree: flattenBookmarkTree,
     addBookmarkToTree: addBookmarkToTree,
