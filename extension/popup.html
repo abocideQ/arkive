@@ -12,7 +12,7 @@
         <span class="mark">A</span>
         <div>
           <div class="title">ARKIVE 书签栏同步</div>
-          <div class="sub" id="repo-badge">未配置 · 请导入同步码</div>
+          <div class="sub" id="repo-badge">未配置 · 请粘贴同步码</div>
         </div>
       </div>
     </header>
@@ -37,27 +37,15 @@
       <label class="toggle"><input id="f-onchange" type="checkbox" checked /> 修改书签栏 4 秒后自动静默上传</label>
     </section>
 
-    <section id="configured-bar" class="configured-bar" hidden>
-      <button id="btn-reimport" class="btn btn-ghost" type="button">重新导入同步码</button>
-      <button id="btn-clear-cfg" class="btn btn-danger" type="button">清除配置</button>
-    </section>
-
-    <section id="quick-import-box" class="quick-import">
-      <div class="qi-head">
-        <span class="form-title">导入书签同步码 / 二维码</span>
-        <label class="file-btn">上传二维码图<input id="imp-qr-file" type="file" accept="image/*" hidden /></label>
+    <section class="quick-import">
+      <div class="form-title">粘贴同步码</div>
+      <div class="bind-row">
+        <input id="imp-code" type="text" placeholder="粘贴网页端复制的 ARKIVEBM:... 同步码" />
+        <button id="btn-bind" class="btn btn-primary" type="button">绑定</button>
       </div>
-      <div class="qi-hint">支持网页端「扩展免密同步码」（<code>ARKIVEBM:</code> 免密秒配，可直接 <strong>Ctrl+V</strong> 贴截图）或加密同步码（<code>ARKIVE1:</code>）</div>
-      <textarea id="imp-code" rows="2" placeholder="粘贴 ARKIVEBM:... 或 ARKIVE1:..."></textarea>
-      <div id="imp-pwd-row" class="qi-row" hidden>
-        <input id="imp-pwd" type="password" placeholder="输入主密码（仅解密用，不保存）" />
-        <button id="btn-imp-apply" class="btn btn-primary" type="button">解密填入</button>
-      </div>
-      <button id="btn-imp-direct" class="btn btn-primary" type="button" hidden>确认导入</button>
       <div class="status-err" id="imp-err" hidden></div>
     </section>
   </div>
-  <script src="jsQR.js"></script>
   <script src="sync-core.js"></script>
   <script src="popup.js"></script>
 </body>

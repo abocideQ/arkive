@@ -3,9 +3,7 @@
 
   const API_BASE = 'https://api.github.com';
   const FILE_PATH = 'bookmarks.json';
-  const SETUP_PREFIX = 'ARKIVE1:';
   const BOOKMARK_SETUP_PREFIX = 'ARKIVEBM:';
-  const DEFAULT_ITERATIONS = 600000;
 
   function utf8ToBytes(str) {
     return new TextEncoder().encode(String(str));
@@ -61,55 +59,6 @@
       branch: String(payload.branch || 'main').trim(),
       pat: String(payload.pat).trim()
     };
-  }
-
-  async function decodeSetupCode(code, password) {
-    const trimmed = String(code || '').trim();
-    if (!trimmed.startsWith(SETUP_PREFIX)) {
-      throw new Error('INVALID_SETUP_CODE');
-    }
-    if (typeof password !== 'string' || !password) {
-      throw new Error('EMPTY_PASSWORD');
-    }
-    let compact;
-    try {
-      compact = JSON.parse(bytesToUtf8(base64ToBytes(trimmed.slice(SETUP_PREFIX.length))));
-    } catch (_err) {
-      throw new Error('INVALID_SETUP_CODE');
-    }
-    if (!compact || !compact.s || !compact.n || !compact.c) {
-      throw new Error('INVALID_SETUP_CODE');
-    }
-    const subtle = (root.crypto || globalThis.crypto).subtle;
-    const baseKey = await subtle.importKey(
-      'raw',
-      utf8ToBytes(password),
-      { name: 'PBKDF2' },
-      false,
-      ['deriveKey']
-    );
-    const aesKey = await subtle.deriveKey(
-      {
-        name: 'PBKDF2',
-        salt: base64ToBytes(compact.s),
-        iterations: Number(compact.i) || DEFAULT_ITERATIONS,
-        hash: 'SHA-256'
-      },
-      baseKey,
-      { name: 'AES-GCM', length: 256 },
-      false,
-      ['decrypt']
-    );
-    try {
-      const plainBuf = await subtle.decrypt(
-        { name: 'AES-GCM', iv: base64ToBytes(compact.n) },
-        aesKey,
-        base64ToBytes(compact.c)
-      );
-      return JSON.parse(bytesToUtf8(new Uint8Array(plainBuf)));
-    } catch (_err) {
-      throw new Error('INVALID_PASSWORD_OR_CORRUPT');
-    }
   }
 
   function extractBarNodes(bookmarkBarNode) {
@@ -276,7 +225,6 @@
     FILE_PATH: FILE_PATH,
     BOOKMARK_SETUP_PREFIX: BOOKMARK_SETUP_PREFIX,
     decodeBookmarkSetupCode: decodeBookmarkSetupCode,
-    decodeSetupCode: decodeSetupCode,
     extractBarNodes: extractBarNodes,
     canonicalizeBar: canonicalizeBar,
     treesEqual: treesEqual,
