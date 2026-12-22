@@ -538,7 +538,7 @@
           '</p>' +
         '</div>' +
         '<div class="header-actions">' +
-          '<button id="btn-totp-sync" class="btn btn-ghost">同步</button>' +
+          '<button id="btn-totp-sync" class="btn btn-ghost" title="从 GitHub 私有库拉取最新数据">同步</button>' +
           '<button id="btn-totp-export" class="btn btn-ghost">导出给谷歌验证器</button>' +
           '<button id="btn-totp-add" class="btn btn-primary">+ 添加动态码</button>' +
         '</div>' +
@@ -1154,7 +1154,7 @@
           '</p>' +
         '</div>' +
         '<div class="header-actions">' +
-          '<button id="btn-bm-sync" class="btn btn-ghost">同步</button>' +
+          '<button id="btn-bm-sync" class="btn btn-ghost" title="从 GitHub 私有库拉取最新数据">同步</button>' +
           '<button id="btn-bm-export-html" class="btn btn-ghost">导出 HTML</button>' +
           '<button id="btn-bm-import-trigger" class="btn btn-ghost">导入 HTML</button>' +
           '<input id="bm-import-html" type="file" accept=".html,.htm,text/html" hidden />' +
@@ -1756,12 +1756,18 @@
           '<p class="page-sub">GitHub 私有库同步、跨设备迁移、安全策略与历史版本</p>' +
         '</div>' +
         '<div class="header-actions">' +
-          '<button id="btn-set-sync" class="btn btn-primary">立即同步</button>' +
-          '<button id="btn-set-lock" class="btn btn-ghost">立即锁定</button>' +
+          '<button id="btn-set-sync" class="btn btn-primary" title="从 GitHub 私有库拉取最新的动态码、书签与笔记；本机新增或修改会自动上传">拉取全库最新</button>' +
+          '<button id="btn-set-lock" class="btn btn-ghost" title="立即清除内存中的主密码与解密数据，退回免密模式">立即锁定</button>' +
         '</div>' +
       '</div>' +
 
       '<div class="settings-stack">' +
+        '<section class="settings-card">' +
+          '<div class="muted-text" style="font-size:12.5px;display:flex;flex-direction:column;gap:4px">' +
+            '<div><strong style="color:#fff">拉取全库最新</strong>：手动从 GitHub 私有库拉取最新的动态码、书签与笔记（你在本机新增/编辑的内容本身会自动上传）。</div>' +
+            '<div><strong style="color:#fff">立即锁定</strong>：立刻清除浏览器内存中的主密码与明文笔记，重新锁定「笔记」和「设置」（动态码与书签仍可免密查看）。</div>' +
+          '</div>' +
+        '</section>' +
         '<section class="settings-card">' +
           '<h2>GitHub 私有库连接</h2>' +
           '<p class="muted-text">当前仓库：<code>' + esc(cfg.owner + '/' + cfg.repo) + '</code>（分支 <code>' + esc(cfg.branch) + '</code>，文件 <code>' + esc(cfg.filePath) + '</code>）</p>' +
