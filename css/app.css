@@ -24,6 +24,10 @@
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
@@ -91,6 +95,9 @@ code {
 /* --- App Layout (Unified Sidebar) --- */
 .app-shell {
   display: flex;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   min-height: 100vh;
   background: var(--bg);
 }
@@ -299,6 +306,7 @@ code {
   margin-left: var(--sidebar-w);
   flex: 1;
   min-width: 0;
+  overflow-x: clip;
   padding: 28px 32px 60px;
   max-width: 1120px;
 }
@@ -323,6 +331,7 @@ code {
   margin: 4px 0 0;
   font-size: 13px;
   color: var(--text-2);
+  overflow-wrap: anywhere;
 }
 
 .header-actions {
@@ -527,7 +536,7 @@ textarea {
 /* --- TOTP Grid --- */
 .totp-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -539,6 +548,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 0.15s;
 }
 
@@ -661,6 +672,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .item-card {
@@ -672,6 +685,8 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .item-card:hover {
@@ -694,6 +709,7 @@ textarea {
   font-size: 15px;
   font-weight: 600;
   text-decoration: none;
+  overflow-wrap: anywhere;
 }
 
 .item-link:hover {
@@ -832,6 +848,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
   cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
@@ -846,6 +864,7 @@ textarea {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 
 .note-card-simple-title {
@@ -853,7 +872,9 @@ textarea {
   font-weight: 600;
   color: var(--text);
   line-height: 1.4;
+  min-width: 0;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .note-preview {
@@ -862,6 +883,7 @@ textarea {
   color: var(--text-2);
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 5;
   -webkit-box-orient: vertical;
@@ -934,6 +956,7 @@ textarea {
   line-height: 1.4;
   margin-bottom: 16px;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .note-view-body {
@@ -942,6 +965,7 @@ textarea {
   color: #e5e5e5;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .note-view-body a {
@@ -984,6 +1008,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .settings-card {
@@ -994,6 +1020,8 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .settings-card h2 {
@@ -1357,6 +1385,7 @@ textarea {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    width: 100%;
     position: sticky;
     top: 0;
     z-index: 30;
@@ -1364,6 +1393,10 @@ textarea {
     border-bottom: 1px solid var(--border);
     padding: 10px 14px;
     padding-top: max(10px, env(safe-area-inset-top));
+  }
+
+  body.sidebar-open {
+    overflow: hidden;
   }
 
   .menu-btn {
@@ -1400,7 +1433,23 @@ textarea {
 
   .main-stage {
     margin-left: 0;
+    width: 100%;
+    max-width: 100%;
     padding: 18px 14px 48px;
+  }
+
+  .totp-grid {
+    grid-template-columns: 1fr;
+  }
+
+  input[type="text"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  textarea,
+  select,
+  .search-input {
+    font-size: 16px;
   }
 
   .grid-2 {
