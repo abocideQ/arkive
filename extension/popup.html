@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Arkive 书签栏同步</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="brand">
+        <span class="mark">A</span>
+        <div>
+          <div class="title">ARKIVE 书签栏同步</div>
+          <div class="sub">极速无感模式 · bookmarks.json</div>
+        </div>
+      </div>
+    </header>
+
+    <section class="status-card">
+      <div class="status-line" id="status-action">加载中…</div>
+      <div class="status-time" id="status-time">上次同步：从未</div>
+      <div class="status-err" id="status-err" hidden></div>
+    </section>
+
+    <section class="actions">
+      <button id="btn-sync" class="btn btn-primary" type="button">立即智能同步（新覆盖旧）</button>
+      <div class="btn-row">
+        <button id="btn-pull" class="btn btn-ghost" type="button">云端覆盖本机</button>
+        <button id="btn-push" class="btn btn-ghost" type="button">本机覆盖云端</button>
+      </div>
+      <button id="btn-undo" class="btn btn-danger" type="button" hidden>撤销上次覆盖</button>
+    </section>
+
+    <form id="cfg-form" class="form">
+      <div class="form-title">GitHub 私有库配置</div>
+      <div class="grid-2">
+        <label>用户名<input id="f-owner" type="text" placeholder="your-username" required /></label>
+        <label>私有库<input id="f-repo" type="text" placeholder="arkive-vault" required /></label>
+      </div>
+      <div class="grid-2">
+        <label>分支<input id="f-branch" type="text" value="main" required /></label>
+        <label>Fine-grained PAT<input id="f-pat" type="password" placeholder="github_pat_..." required /></label>
+      </div>
+      <label class="toggle"><input id="f-startup" type="checkbox" checked /> 每次打开浏览器自动同步（新覆盖旧）</label>
+      <label class="toggle"><input id="f-onchange" type="checkbox" checked /> 修改书签栏 4 秒后自动静默上传</label>
+      <button id="btn-save" class="btn btn-ghost" type="submit">保存配置</button>
+    </form>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

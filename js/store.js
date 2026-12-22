@@ -6,6 +6,8 @@
   const KEYS = {
     CONFIG: 'arkive_v1_config',
     TOTP_CACHE: 'arkive_v1_totp_cache',
+    BOOKMARKS_CACHE: 'arkive_v1_bookmarks_cache',
+    BOOKMARKS_SHA: 'arkive_v1_bookmarks_sha',
     LAST_SHA: 'arkive_v1_last_sha',
     LAST_SYNC: 'arkive_v1_last_sync'
   };
@@ -301,6 +303,197 @@
     st.setItem(KEYS.TOTP_CACHE, JSON.stringify(active));
   }
 
+  function createEmptyBookmarksDoc() {
+    return {
+      format: 'arkive-bookmarks',
+      version: 1,
+      updatedAt: '',
+      updatedBy: 'web',
+      bar: []
+    };
+  }
+
+  function canonicalizeBookmarkTree(nodes) {
+    if (!Array.isArray(nodes)) return [];
+    const out = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || typeof n !== 'object') continue;
+      if (typeof n.url === 'string' && n.url.trim()) {
+        out.push({
+          title: String(n.title || n.url).trim(),
+          url: n.url.trim()
+        });
+      } else if (Array.isArray(n.children)) {
+        out.push({
+          title: String(n.title || '文件夹').trim(),
+          children: canonicalizeBookmarkTree(n.children)
+        });
+      }
+    }
+    return out;
+  }
+
+  function flattenBookmarkTree(nodes, prefix) {
+    const list = [];
+    const curPrefix = prefix || '';
+    const arr = Array.isArray(nodes) ? nodes : [];
+    for (let i = 0; i < arr.length; i++) {
+      const n = arr[i];
+      if (!n || typeof n !== 'object') continue;
+      if (typeof n.url === 'string' && n.url.trim()) {
+        const folder = curPrefix || '书签栏';
+        list.push({
+          id: folder + '||' + n.url.trim() + '||' + i,
+          title: String(n.title || n.url).trim(),
+          url: n.url.trim(),
+          folder: folder
+        });
+      } else if (Array.isArray(n.children)) {
+        const nextPrefix = curPrefix ? curPrefix + ' / ' + String(n.title || '文件夹').trim() : String(n.title || '文件夹').trim();
+        const sub = flattenBookmarkTree(n.children, nextPrefix);
+        for (let j = 0; j < sub.length; j++) list.push(sub[j]);
+      }
+    }
+    return list;
+  }
+
+  function ensureFolderPath(barNodes, folderPath) {
+    const clean = String(folderPath || '').trim();
+    if (!clean || clean === '书签栏' || clean === '默认') {
+      return barNodes;
+    }
+    const parts = clean.split('/').map(function (s) { return s.trim(); }).filter(Boolean);
+    let current = barNodes;
+    for (let i = 0; i < parts.length; i++) {
+      const name = parts[i];
+      let folder = current.find(function (n) { return Array.isArray(n.children) && n.title === name; });
+      if (!folder) {
+        folder = { title: name, children: [] };
+        current.push(folder);
+      }
+      current = folder.children;
+    }
+    return current;
+  }
+
+  function addBookmarkToTree(barNodes, entry) {
+    const target = ensureFolderPath(barNodes, entry.folder);
+    const url = String(entry.url || '').trim();
+    const title = String(entry.title || url).trim();
+    const exists = target.find(function (n) { return n.url === url; });
+    if (exists) {
+      exists.title = title;
+      return false;
+    }
+    target.push({ title: title, url: url });
+    return true;
+  }
+
+  function removeBookmarkFromTree(barNodes, url, folderPath) {
+    const clean = String(folderPath || '').trim();
+    if (!clean || clean === '书签栏' || clean === '默认') {
+      const idx = barNodes.findIndex(function (n) { return n.url === url; });
+      if (idx !== -1) {
+        barNodes.splice(idx, 1);
+        return true;
+      }
+      return false;
+    }
+    const parts = clean.split('/').map(function (s) { return s.trim(); }).filter(Boolean);
+    let current = barNodes;
+    for (let i = 0; i < parts.length; i++) {
+      const folder = current.find(function (n) { return Array.isArray(n.children) && n.title === parts[i]; });
+      if (!folder) return false;
+      current = folder.children;
+    }
+    const idx = current.findIndex(function (n) { return n.url === url; });
+    if (idx !== -1) {
+      current.splice(idx, 1);
+      return true;
+    }
+    return false;
+  }
+
+  function updateBookmarkInTree(barNodes, oldUrl, oldFolder, nextEntry) {
+    removeBookmarkFromTree(barNodes, oldUrl, oldFolder);
+    addBookmarkToTree(barNodes, nextEntry);
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function exportBookmarkTreeToNetscapeHtml(barNodes) {
+    function renderNodes(nodes, indent) {
+      let out = '';
+      (nodes || []).forEach(function (n) {
+        if (n.url) {
+          out += indent + '<DT><A HREF="' + escapeHtml(n.url) + '">' + escapeHtml(n.title || n.url) + '</A>\n';
+        } else if (Array.isArray(n.children)) {
+          out += indent + '<DT><H3>' + escapeHtml(n.title || '文件夹') + '</H3>\n';
+          out += indent + '<DL><p>\n';
+          out += renderNodes(n.children, indent + '  ');
+          out += indent + '</DL><p>\n';
+        }
+      });
+      return out;
+    }
+    return '<!DOCTYPE NETSCAPE-Bookmark-file-1>\n' +
+      '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n' +
+      '<TITLE>Arkive Bookmarks</TITLE>\n' +
+      '<H1>Bookmarks</H1>\n' +
+      '<DL><p>\n' +
+      renderNodes(barNodes, '  ') +
+      '</DL><p>\n';
+  }
+
+  function loadBookmarksCache() {
+    const st = getStorage();
+    if (!st) return createEmptyBookmarksDoc();
+    try {
+      const raw = st.getItem(KEYS.BOOKMARKS_CACHE);
+      if (!raw) return createEmptyBookmarksDoc();
+      const parsed = JSON.parse(raw);
+      return {
+        format: 'arkive-bookmarks',
+        version: 1,
+        updatedAt: parsed.updatedAt || '',
+        updatedBy: parsed.updatedBy || 'web',
+        bar: canonicalizeBookmarkTree(parsed.bar)
+      };
+    } catch (_e) {
+      return createEmptyBookmarksDoc();
+    }
+  }
+
+  function saveBookmarksCache(doc) {
+    const st = getStorage();
+    if (!st) return;
+    const clean = {
+      format: 'arkive-bookmarks',
+      version: 1,
+      updatedAt: (doc && doc.updatedAt) || new Date().toISOString(),
+      updatedBy: (doc && doc.updatedBy) || 'web',
+      bar: canonicalizeBookmarkTree(doc && doc.bar)
+    };
+    st.setItem(KEYS.BOOKMARKS_CACHE, JSON.stringify(clean));
+  }
+
+  function getBookmarksSha() {
+    const st = getStorage();
+    return st ? (st.getItem(KEYS.BOOKMARKS_SHA) || null) : null;
+  }
+
+  function saveBookmarksSha(sha) {
+    const st = getStorage();
+    if (st && sha) st.setItem(KEYS.BOOKMARKS_SHA, sha);
+  }
+
   function getLastSyncMeta() {
     const st = getStorage();
     if (!st) return { sha: null, lastSync: null };
@@ -329,15 +522,26 @@
     KEYS: KEYS,
     uuid: uuid,
     createEmptyVault: createEmptyVault,
+    createEmptyBookmarksDoc: createEmptyBookmarksDoc,
     normalizeVault: normalizeVault,
     mergeVaults: mergeVaults,
     dedupeTotps: dedupeTotps,
     generatePassword: generatePassword,
     parseNetscapeBookmarksHtml: parseNetscapeBookmarksHtml,
+    canonicalizeBookmarkTree: canonicalizeBookmarkTree,
+    flattenBookmarkTree: flattenBookmarkTree,
+    addBookmarkToTree: addBookmarkToTree,
+    updateBookmarkInTree: updateBookmarkInTree,
+    removeBookmarkFromTree: removeBookmarkFromTree,
+    exportBookmarkTreeToNetscapeHtml: exportBookmarkTreeToNetscapeHtml,
     loadConfig: loadConfig,
     saveConfig: saveConfig,
     loadTotpCache: loadTotpCache,
     saveTotpCache: saveTotpCache,
+    loadBookmarksCache: loadBookmarksCache,
+    saveBookmarksCache: saveBookmarksCache,
+    getBookmarksSha: getBookmarksSha,
+    saveBookmarksSha: saveBookmarksSha,
     getLastSyncMeta: getLastSyncMeta,
     saveLastSyncMeta: saveLastSyncMeta,
     clearAllLocalData: clearAllLocalData

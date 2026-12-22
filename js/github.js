@@ -93,9 +93,9 @@
     };
   }
 
-  async function fetchVaultFile(cfg, pat) {
+  async function fetchJsonFile(cfg, pat, filePath) {
     const branch = encodeURIComponent(String(cfg.branch || 'main').trim());
-    const pathPart = encodePath(cfg.filePath || 'vault.enc.json');
+    const pathPart = encodePath(filePath || 'vault.enc.json');
     const url = API_BASE + '/repos/' + repoPath(cfg) + '/contents/' + pathPart + '?ref=' + branch + '&_ts=' + Date.now();
     const res = await fetch(url, {
       method: 'GET',
@@ -103,32 +103,31 @@
       cache: 'no-store'
     });
     if (res.status === 404) {
-      return { exists: false, sha: null, envelope: null };
+      return { exists: false, sha: null, data: null };
     }
     if (!res.ok) {
       throw await parseErrorResponse(res);
     }
-    const data = await res.json();
+    const payload = await res.json();
     const cryptoMod = getCrypto();
-    const rawContent = String(data.content || '').replace(/\s+/g, '');
+    const rawContent = String(payload.content || '').replace(/\s+/g, '');
     const jsonText = cryptoMod.bytesToUtf8(cryptoMod.base64ToBytes(rawContent));
-    const envelope = JSON.parse(jsonText);
     return {
       exists: true,
-      sha: data.sha,
-      envelope: envelope
+      sha: payload.sha,
+      data: JSON.parse(jsonText)
     };
   }
 
-  async function putVaultFile(cfg, pat, envelope, sha, message) {
-    const pathPart = encodePath(cfg.filePath || 'vault.enc.json');
+  async function putJsonFile(cfg, pat, filePath, jsonObj, sha, message) {
+    const pathPart = encodePath(filePath || 'vault.enc.json');
     const url = API_BASE + '/repos/' + repoPath(cfg) + '/contents/' + pathPart;
     const cryptoMod = getCrypto();
-    const contentText = JSON.stringify(envelope, null, 2);
+    const contentText = JSON.stringify(jsonObj, null, 2);
     const contentB64 = cryptoMod.bytesToBase64(cryptoMod.utf8ToBytes(contentText));
 
     const body = {
-      message: message || 'chore(arkive): sync encrypted vault',
+      message: message || 'chore(arkive): sync data',
       content: contentB64,
       branch: String(cfg.branch || 'main').trim()
     };
@@ -169,6 +168,26 @@
       sha: data && data.content ? data.content.sha : null,
       commitSha: data && data.commit ? data.commit.sha : null
     };
+  }
+
+  async function fetchVaultFile(cfg, pat) {
+    const res = await fetchJsonFile(cfg, pat, cfg.filePath || 'vault.enc.json');
+    return {
+      exists: res.exists,
+      sha: res.sha,
+      envelope: res.data
+    };
+  }
+
+  async function putVaultFile(cfg, pat, envelope, sha, message) {
+    return putJsonFile(
+      cfg,
+      pat,
+      cfg.filePath || 'vault.enc.json',
+      envelope,
+      sha,
+      message || 'chore(arkive): sync encrypted vault'
+    );
   }
 
   async function listVaultCommits(cfg, pat, limit) {
@@ -219,6 +238,8 @@
   const api = {
     ConflictError: ConflictError,
     verifyRepoAccess: verifyRepoAccess,
+    fetchJsonFile: fetchJsonFile,
+    putJsonFile: putJsonFile,
     fetchVaultFile: fetchVaultFile,
     putVaultFile: putVaultFile,
     listVaultCommits: listVaultCommits,
