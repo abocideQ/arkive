@@ -6,11 +6,14 @@
   const githubMod = root.Arkive.github;
   const storeMod = root.Arkive.store;
   const qrMod = root.Arkive.qr;
+  const markdownMod = root.Arkive.markdown;
 
   // --- Runtime State (sensitive fields kept ONLY in closure memory, wiped on lock) ---
   const state = {
-    activeTab: 'totp', // 'totp' | 'bookmarks' | 'notes' | 'settings'
+    activeTab: 'totp', // 'totp' | 'notes' | 'bookmarks' | 'settings'
     unlocked: false,
+    synced: false,
+    hasUnsavedDraft: false,
     masterPassword: null,
     pat: null,
     vault: null,
@@ -129,6 +132,8 @@
     stopActiveCamera();
     detachPasteHandler();
     state.unlocked = false;
+    state.synced = false;
+    state.hasUnsavedDraft = false;
     state.masterPassword = null;
     state.pat = null;
     state.vault = null;
@@ -159,13 +164,22 @@
     openUnlockModal();
   }
 
-  // --- Sync Engine (Conflict-safe merge) ---
+  // --- Sync Engine (Strict Cloud-Confirmed Atomic Writes) ---
+  const CONFLICT_MSG = '检测到另一台设备已更新云端数据，为防覆盖本次写入已拦截；请先点击左侧栏「同步」拉取最新后再保存';
+
   function updateSyncIndicator(text, busy) {
     state.syncing = !!busy;
     const el = $('sync-status-text');
     if (el) el.textContent = text;
     const dot = $('sync-status-dot');
     if (dot) dot.className = 'status-dot' + (busy ? ' syncing' : (state.unlocked ? ' online' : ''));
+    const topBar = $('top-progress');
+    if (topBar) topBar.classList.toggle('active', !!busy);
+    const syncBtn = $('btn-sidebar-sync');
+    if (syncBtn) {
+      syncBtn.disabled = !!busy;
+      syncBtn.textContent = busy ? '同步中…' : '同步';
+    }
   }
 
   async function pullAndDecryptVault() {
@@ -235,6 +249,7 @@
       }
 
       const nowIso = new Date().toISOString();
+      state.synced = true;
       storeMod.saveLastSyncMeta(state.currentSha, nowIso);
       state.syncMeta = storeMod.getLastSyncMeta();
       updateSyncIndicator('已同步 ' + formatTime(nowIso), false);
@@ -244,87 +259,85 @@
     }
   }
 
-  async function pushBookmarksFile(commitMessage) {
-    if (!state.unlocked || !state.config || !state.pat) return;
-    state.bookmarksDoc.updatedAt = new Date().toISOString();
-    state.bookmarksDoc.updatedBy = 'web';
-    state.bookmarksDoc.bar = storeMod.canonicalizeBookmarkTree(state.bookmarksDoc.bar);
-    storeMod.saveBookmarksCache(state.bookmarksDoc);
+  async function commitBookmarksChange(mutatorFn, commitMessage) {
+    if (!state.unlocked || !state.synced || !state.config || !state.pat) {
+      throw new Error('请先点击左侧栏「同步」完成解锁与云端同步后再修改');
+    }
+    const draftDoc = JSON.parse(JSON.stringify(state.bookmarksDoc || storeMod.createEmptyBookmarksDoc()));
+    if (!Array.isArray(draftDoc.bar)) draftDoc.bar = [];
+    const result = mutatorFn(draftDoc.bar);
+    if (result === false) return { changed: false };
 
-    updateSyncIndicator('正在同步书签…', true);
-    for (let attempt = 0; attempt <= 2; attempt++) {
-      try {
-        const putRes = await githubMod.putJsonFile(
-          state.config,
-          state.pat,
-          'bookmarks.json',
-          state.bookmarksDoc,
-          state.bookmarksSha,
-          commitMessage || 'chore(arkive): update bookmarks'
-        );
-        state.bookmarksSha = putRes.sha;
-        storeMod.saveBookmarksSha(state.bookmarksSha);
-        const nowIso = new Date().toISOString();
-        storeMod.saveLastSyncMeta(state.currentSha, nowIso);
-        state.syncMeta = storeMod.getLastSyncMeta();
-        updateSyncIndicator('已同步 ' + formatTime(nowIso), false);
-        return;
-      } catch (err) {
-        if (err && err.code === 'CONFLICT' && attempt < 2) {
-          const remote = await githubMod.fetchJsonFile(state.config, state.pat, 'bookmarks.json');
-          state.bookmarksSha = remote.exists ? remote.sha : null;
-          continue;
-        }
-        updateSyncIndicator('书签上传失败', false);
-        toast('书签同步失败：' + (err.message || err), 'error');
-        throw err;
+    draftDoc.format = 'arkive-bookmarks';
+    draftDoc.version = 1;
+    draftDoc.updatedAt = new Date().toISOString();
+    draftDoc.updatedBy = 'web';
+    draftDoc.bar = storeMod.canonicalizeBookmarkTree(draftDoc.bar);
+
+    updateSyncIndicator('正在上传书签…', true);
+    try {
+      const putRes = await githubMod.putJsonFile(
+        state.config,
+        state.pat,
+        'bookmarks.json',
+        draftDoc,
+        state.bookmarksSha,
+        commitMessage || 'chore(arkive): update bookmarks'
+      );
+      state.bookmarksDoc = draftDoc;
+      state.bookmarksSha = putRes.sha;
+      storeMod.saveBookmarksCache(state.bookmarksDoc);
+      storeMod.saveBookmarksSha(state.bookmarksSha);
+      const nowIso = new Date().toISOString();
+      storeMod.saveLastSyncMeta(state.currentSha, nowIso);
+      state.syncMeta = storeMod.getLastSyncMeta();
+      state.hasUnsavedDraft = false;
+      updateSyncIndicator('已同步 ' + formatTime(nowIso), false);
+      return { changed: true, result: result };
+    } catch (err) {
+      updateSyncIndicator('上传失败', false);
+      if (err && err.code === 'CONFLICT') {
+        throw new Error(CONFLICT_MSG);
       }
+      throw new Error('上传失败：' + (err && err.message ? err.message : String(err)));
     }
   }
 
-  async function pushVaultWithConflictMerge(commitMessage) {
-    if (!state.unlocked || !state.vault || !state.config || !state.pat) return;
-    // Immediately refresh local TOTP cache so offline home stays current
-    storeMod.saveTotpCache(state.vault.totps);
-    state.totpCache = storeMod.loadTotpCache();
+  async function commitVaultChange(mutatorFn, commitMessage, overridePassword) {
+    if (!state.unlocked || !state.synced || !state.vault || !state.config || !state.pat) {
+      throw new Error('请先点击左侧栏「同步」完成解锁与云端同步后再修改');
+    }
+    const draftVault = JSON.parse(JSON.stringify(state.vault));
+    const result = mutatorFn(draftVault);
+    if (result === false) return { changed: false };
 
-    updateSyncIndicator('正在保存并加密上传…', true);
-    const maxRetries = 2;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        const env = await cryptoMod.encryptVault(state.vault, state.masterPassword);
-        const putRes = await githubMod.putVaultFile(
-          state.config,
-          state.pat,
-          env,
-          state.currentSha,
-          commitMessage || 'chore(arkive): update encrypted vault'
-        );
-        state.currentSha = putRes.sha;
-        const nowIso = new Date().toISOString();
-        storeMod.saveLastSyncMeta(state.currentSha, nowIso);
-        state.syncMeta = storeMod.getLastSyncMeta();
-        updateSyncIndicator('已同步 ' + formatTime(nowIso), false);
-        return;
-      } catch (err) {
-        if (err && err.code === 'CONFLICT' && attempt < maxRetries) {
-          toast('检测到远端更新，正在自动合并…');
-          const remoteRes = await githubMod.fetchVaultFile(state.config, state.pat);
-          if (remoteRes.exists) {
-            const remoteVault = await cryptoMod.decryptVault(remoteRes.envelope, state.masterPassword);
-            state.vault = storeMod.mergeVaults(state.vault, remoteVault);
-            state.currentSha = remoteRes.sha;
-            storeMod.saveTotpCache(state.vault.totps);
-            state.totpCache = storeMod.loadTotpCache();
-          } else {
-            state.currentSha = null;
-          }
-          continue;
-        }
-        updateSyncIndicator('上传失败', false);
-        toast('同步失败：' + (err.message || err), 'error');
-        throw err;
+    const pwdToUse = overridePassword || state.masterPassword;
+    updateSyncIndicator('正在加密上传…', true);
+    try {
+      const env = await cryptoMod.encryptVault(draftVault, pwdToUse);
+      const putRes = await githubMod.putVaultFile(
+        state.config,
+        state.pat,
+        env,
+        state.currentSha,
+        commitMessage || 'chore(arkive): update encrypted vault'
+      );
+      state.vault = draftVault;
+      state.currentSha = putRes.sha;
+      storeMod.saveTotpCache(state.vault.totps);
+      state.totpCache = storeMod.loadTotpCache();
+      const nowIso = new Date().toISOString();
+      storeMod.saveLastSyncMeta(state.currentSha, nowIso);
+      state.syncMeta = storeMod.getLastSyncMeta();
+      state.hasUnsavedDraft = false;
+      updateSyncIndicator('已同步 ' + formatTime(nowIso), false);
+      return { changed: true, result: result };
+    } catch (err) {
+      updateSyncIndicator('上传失败', false);
+      if (err && err.code === 'CONFLICT') {
+        throw new Error(CONFLICT_MSG);
       }
+      throw new Error('上传失败：' + (err && err.message ? err.message : String(err)));
     }
   }
 
@@ -346,6 +359,7 @@
   function closeAllModals() {
     stopActiveCamera();
     detachPasteHandler();
+    state.hasUnsavedDraft = false;
     document.querySelectorAll('.modal-backdrop').forEach(function (el) {
       el.classList.remove('open');
       el.innerHTML = '';
@@ -477,18 +491,24 @@
       }
     });
 
-    const lockPill = $('lock-status-pill');
-    if (lockPill) {
+    const lockBtn = $('btn-sidebar-lock');
+    if (lockBtn) {
       if (state.unlocked) {
-        lockPill.textContent = '已解锁 · 点击锁定';
-        lockPill.className = 'lock-pill unlocked';
+        lockBtn.textContent = '锁定';
+        lockBtn.className = 'sidebar-action-btn active-white';
       } else if (isConfigured) {
-        lockPill.textContent = '已锁定 · 点击解锁';
-        lockPill.className = 'lock-pill locked';
+        lockBtn.textContent = '解锁';
+        lockBtn.className = 'sidebar-action-btn';
       } else {
-        lockPill.textContent = '未初始化';
-        lockPill.className = 'lock-pill locked';
+        lockBtn.textContent = '初始化';
+        lockBtn.className = 'sidebar-action-btn';
       }
+    }
+
+    const syncBtn = $('btn-sidebar-sync');
+    if (syncBtn) {
+      syncBtn.disabled = !!state.syncing;
+      syncBtn.textContent = state.syncing ? '同步中…' : '同步';
     }
 
     const mobileTitle = $('mobile-page-title');
@@ -538,7 +558,6 @@
           '</p>' +
         '</div>' +
         '<div class="header-actions">' +
-          '<button id="btn-totp-sync" class="btn btn-ghost" title="从 GitHub 私有库拉取最新数据">同步</button>' +
           '<button id="btn-totp-export" class="btn btn-ghost">导出给谷歌验证器</button>' +
           '<button id="btn-totp-add" class="btn btn-primary">+ 添加动态码</button>' +
         '</div>' +
@@ -617,21 +636,6 @@
     const exportBtn = $('btn-totp-export');
     if (exportBtn) exportBtn.addEventListener('click', function () { requireUnlocked(openExportTotpModal); });
 
-    const syncBtn = $('btn-totp-sync');
-    if (syncBtn) {
-      syncBtn.addEventListener('click', function () {
-        requireUnlocked(async function () {
-          try {
-            await pullAndDecryptVault();
-            renderAll();
-            toast('动态码与保险库已同步');
-          } catch (err) {
-            toast('同步失败：' + (err.message || err), 'error');
-          }
-        });
-      });
-    }
-
     stage.querySelectorAll('[data-totp-copy]').forEach(function (el) {
       el.addEventListener('click', async function () {
         const id = el.getAttribute('data-totp-copy');
@@ -651,12 +655,19 @@
         e.stopPropagation();
         const id = el.getAttribute('data-totp-pin');
         requireUnlocked(async function () {
-          const item = state.vault.totps.find(function (x) { return x.id === id; });
-          if (!item) return;
-          item.pinned = !item.pinned;
-          item.updatedAt = new Date().toISOString();
-          renderTotpTab();
-          await pushVaultWithConflictMerge('chore(arkive): toggle totp pin');
+          if (state.syncing) return;
+          try {
+            await commitVaultChange(function (draft) {
+              const item = draft.totps.find(function (x) { return x.id === id; });
+              if (!item) return false;
+              item.pinned = !item.pinned;
+              item.updatedAt = new Date().toISOString();
+            }, 'chore(arkive): toggle totp pin');
+            renderTotpTab();
+            toast('已更新置顶状态并同步');
+          } catch (err) {
+            toast(err.message || '置顶失败', 'error');
+          }
         });
       });
     });
@@ -891,7 +902,12 @@
       }
     });
 
+    host.querySelectorAll('input, textarea').forEach(function (el) {
+      el.addEventListener('input', function () { state.hasUnsavedDraft = true; });
+    });
+
     host.querySelector('#btn-confirm-totp').addEventListener('click', async function () {
+      const btn = host.querySelector('#btn-confirm-totp');
       showErr('');
       let itemsToImport = stagedItems;
       if (!itemsToImport.length) {
@@ -903,17 +919,29 @@
           return;
         }
       }
-      const dedupe = storeMod.dedupeTotps(state.vault.totps, itemsToImport);
-      if (dedupe.added.length === 0) {
+      const dedupeCheck = storeMod.dedupeTotps(state.vault.totps, itemsToImport);
+      if (dedupeCheck.added.length === 0) {
         toast('这些动态码均已存在，未重复导入');
         closeAllModals();
         return;
       }
-      dedupe.added.forEach(function (x) { state.vault.totps.push(x); });
-      closeAllModals();
-      renderTotpTab();
-      toast('已导入 ' + dedupe.added.length + ' 条动态码' + (dedupe.skipped ? '（跳过 ' + dedupe.skipped + ' 条重复）' : ''));
-      await pushVaultWithConflictMerge('feat(arkive): add ' + dedupe.added.length + ' totp entries');
+      btn.disabled = true;
+      btn.textContent = '上传中…';
+      try {
+        await commitVaultChange(function (draft) {
+          const d = storeMod.dedupeTotps(draft.totps, itemsToImport);
+          if (d.added.length === 0) return false;
+          d.added.forEach(function (x) { draft.totps.push(x); });
+        }, 'feat(arkive): add ' + dedupeCheck.added.length + ' totp entries');
+        closeAllModals();
+        renderTotpTab();
+        toast('已上传并导入 ' + dedupeCheck.added.length + ' 条动态码' + (dedupeCheck.skipped ? '（跳过 ' + dedupeCheck.skipped + ' 条重复）' : ''));
+      } catch (err) {
+        state.hasUnsavedDraft = true;
+        showErr(err.message || '上传失败');
+        btn.disabled = false;
+        btn.textContent = '确认导入';
+      }
     });
   }
 
@@ -931,16 +959,22 @@
           '<div class="field-group"><label>站点名称</label><input id="ed-totp-issuer" type="text" value="' + esc(item.issuer) + '" required /></div>' +
           '<div class="field-group"><label>账号</label><input id="ed-totp-account" type="text" value="' + esc(item.account) + '" /></div>' +
           '<div class="field-group"><label>密钥（只读，点击复制）</label><div class="inline-copy"><input type="password" id="ed-totp-secret" value="' + esc(item.secret) + '" readonly /><button type="button" id="ed-toggle-secret" class="btn btn-ghost btn-sm">显示</button><button type="button" id="ed-copy-secret" class="btn btn-ghost btn-sm">复制</button></div></div>' +
+          '<div id="ed-totp-err" class="error-banner" hidden></div>' +
           '<div class="modal-footer between">' +
             '<button type="button" id="btn-del-totp" class="btn btn-danger">删除</button>' +
             '<div class="row-gap">' +
               '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
-              '<button type="submit" class="btn btn-primary">保存</button>' +
+              '<button type="submit" id="btn-save-totp" class="btn btn-primary">保存</button>' +
             '</div>' +
           '</div>' +
         '</form>' +
       '</div>'
     );
+
+    const errEl = host.querySelector('#ed-totp-err');
+    host.querySelectorAll('#ed-totp-issuer, #ed-totp-account').forEach(function (el) {
+      el.addEventListener('input', function () { state.hasUnsavedDraft = true; });
+    });
 
     const secInput = host.querySelector('#ed-totp-secret');
     host.querySelector('#ed-toggle-secret').addEventListener('click', function (e) {
@@ -954,24 +988,55 @@
 
     host.querySelector('#btn-del-totp').addEventListener('click', async function () {
       if (!confirm('确认删除动态码「' + item.issuer + '」？删除后可在 Git 历史版本中找回。')) return;
-      const now = new Date().toISOString();
-      item.deletedAt = now;
-      item.updatedAt = now;
-      closeAllModals();
-      renderTotpTab();
-      toast('已删除动态码');
-      await pushVaultWithConflictMerge('chore(arkive): delete totp entry');
+      const delBtn = host.querySelector('#btn-del-totp');
+      errEl.hidden = true;
+      delBtn.disabled = true;
+      delBtn.textContent = '删除中…';
+      try {
+        await commitVaultChange(function (draft) {
+          const target = draft.totps.find(function (x) { return x.id === id; });
+          if (!target) return false;
+          const now = new Date().toISOString();
+          target.deletedAt = now;
+          target.updatedAt = now;
+        }, 'chore(arkive): delete totp entry');
+        closeAllModals();
+        renderTotpTab();
+        toast('已删除动态码并同步');
+      } catch (err) {
+        errEl.textContent = err.message || '删除失败';
+        errEl.hidden = false;
+        delBtn.disabled = false;
+        delBtn.textContent = '删除';
+      }
     });
 
     host.querySelector('#edit-totp-form').addEventListener('submit', async function (e) {
       e.preventDefault();
-      item.issuer = host.querySelector('#ed-totp-issuer').value.trim() || '未命名';
-      item.account = host.querySelector('#ed-totp-account').value.trim();
-      item.updatedAt = new Date().toISOString();
-      closeAllModals();
-      renderTotpTab();
-      toast('已保存修改');
-      await pushVaultWithConflictMerge('chore(arkive): update totp entry');
+      const saveBtn = host.querySelector('#btn-save-totp');
+      errEl.hidden = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = '上传中…';
+      const nextIssuer = host.querySelector('#ed-totp-issuer').value.trim() || '未命名';
+      const nextAccount = host.querySelector('#ed-totp-account').value.trim();
+      try {
+        await commitVaultChange(function (draft) {
+          const target = draft.totps.find(function (x) { return x.id === id; });
+          if (!target) return false;
+          target.issuer = nextIssuer;
+          target.account = nextAccount;
+          target.updatedAt = new Date().toISOString();
+        }, 'chore(arkive): update totp entry');
+        closeAllModals();
+        renderTotpTab();
+        toast('已保存修改并同步');
+      } catch (err) {
+        state.hasUnsavedDraft = true;
+        errEl.textContent = err.message || '保存失败';
+        errEl.hidden = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存';
+      }
     });
   }
 
@@ -1154,7 +1219,6 @@
           '</p>' +
         '</div>' +
         '<div class="header-actions">' +
-          '<button id="btn-bm-sync" class="btn btn-ghost" title="从 GitHub 私有库拉取最新数据">同步</button>' +
           '<button id="btn-bm-export-html" class="btn btn-ghost">导出 HTML</button>' +
           '<button id="btn-bm-import-trigger" class="btn btn-ghost">导入 HTML</button>' +
           '<input id="bm-import-html" type="file" accept=".html,.htm,text/html" hidden />' +
@@ -1172,7 +1236,7 @@
           '<div class="empty-title">' + (all.length === 0 ? '暂无书签' : '没有匹配的书签') + '</div>' +
           '<p class="muted-text">' +
             (all.length === 0
-              ? '点右上角「同步」拉取电脑端扩展同步上来的书签栏，或手动新增 / 导入浏览器 HTML 书签。'
+              ? '点左侧栏「同步」拉取电脑端扩展同步上来的书签栏，或手动新增 / 导入浏览器 HTML 书签。'
               : '换个关键词试试。') +
           '</p>' +
         '</div>';
@@ -1218,18 +1282,6 @@
       });
     });
 
-    $('btn-bm-sync').addEventListener('click', function () {
-      requireUnlocked(async function () {
-        try {
-          await pullAndDecryptVault();
-          renderAll();
-          toast('书签与保险库已同步');
-        } catch (err) {
-          toast('同步失败：' + (err.message || err), 'error');
-        }
-      });
-    });
-
     $('btn-bm-export-html').addEventListener('click', function () {
       if (all.length === 0) {
         toast('当前没有可导出的书签');
@@ -1264,19 +1316,26 @@
         toast('未在 HTML 文件中解析到有效书签', 'error');
         return;
       }
-      let addedCount = 0;
-      parsed.forEach(function (p) {
-        if (storeMod.addBookmarkToTree(state.bookmarksDoc.bar, { title: p.title, url: p.url, folder: p.folder || '导入' })) {
-          addedCount++;
+      try {
+        let addedCount = 0;
+        const res = await commitBookmarksChange(function (draftBar) {
+          parsed.forEach(function (p) {
+            if (storeMod.addBookmarkToTree(draftBar, { title: p.title, url: p.url, folder: p.folder || '导入' })) {
+              addedCount++;
+            }
+          });
+          if (addedCount === 0) return false;
+          return addedCount;
+        }, 'feat(arkive): import bookmarks');
+        if (!res.changed) {
+          toast('文件中的所有书签均已存在');
+          return;
         }
-      });
-      if (addedCount === 0) {
-        toast('文件中的所有书签均已存在');
-        return;
+        renderBookmarksTab();
+        toast('已上传并导入 ' + addedCount + ' 条书签');
+      } catch (err) {
+        toast(err.message || '导入失败', 'error');
       }
-      renderBookmarksTab();
-      toast('已导入 ' + addedCount + ' 条书签');
-      await pushBookmarksFile('feat(arkive): import ' + addedCount + ' bookmarks');
     });
 
     stage.querySelectorAll('[data-bm-copy]').forEach(function (btn) {
@@ -1308,44 +1367,75 @@
           '<div class="field-group"><label>标题</label><input id="bm-title" type="text" value="' + esc(existing ? existing.title : '') + '" placeholder="例如 我的项目后台" required /></div>' +
           '<div class="field-group"><label>网址 URL</label><input id="bm-url" type="url" value="' + esc(existing ? existing.url : '') + '" placeholder="https://..." required /></div>' +
           '<div class="field-group"><label>文件夹路径（支持多级，例如 开发 / 工具；填「书签栏」放根目录）</label><input id="bm-folder" type="text" value="' + esc(existing ? existing.folder : '书签栏') + '" placeholder="书签栏" /></div>' +
+          '<div id="bm-err" class="error-banner" hidden></div>' +
           '<div class="modal-footer between">' +
             (existing ? '<button type="button" id="bm-delete" class="btn btn-danger">删除</button>' : '<span></span>') +
             '<div class="row-gap">' +
               '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
-              '<button type="submit" class="btn btn-primary">保存</button>' +
+              '<button type="submit" id="bm-submit" class="btn btn-primary">保存</button>' +
             '</div>' +
           '</div>' +
         '</form>' +
       '</div>'
     );
 
+    const errEl = host.querySelector('#bm-err');
+    host.querySelectorAll('input').forEach(function (el) {
+      el.addEventListener('input', function () { state.hasUnsavedDraft = true; });
+    });
+
     if (existing) {
       host.querySelector('#bm-delete').addEventListener('click', async function () {
         if (!confirm('确认删除书签「' + existing.title + '」？')) return;
-        storeMod.removeBookmarkFromTree(state.bookmarksDoc.bar, existing.url, existing.folder);
-        closeAllModals();
-        renderBookmarksTab();
-        toast('已删除书签');
-        await pushBookmarksFile('chore(arkive): delete bookmark');
+        const delBtn = host.querySelector('#bm-delete');
+        errEl.hidden = true;
+        delBtn.disabled = true;
+        delBtn.textContent = '删除中…';
+        try {
+          await commitBookmarksChange(function (draftBar) {
+            storeMod.removeBookmarkFromTree(draftBar, existing.url, existing.folder);
+          }, 'chore(arkive): delete bookmark');
+          closeAllModals();
+          renderBookmarksTab();
+          toast('已删除书签并同步');
+        } catch (err) {
+          errEl.textContent = err.message || '删除失败';
+          errEl.hidden = false;
+          delBtn.disabled = false;
+          delBtn.textContent = '删除';
+        }
       });
     }
 
     host.querySelector('#bm-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      const saveBtn = host.querySelector('#bm-submit');
+      errEl.hidden = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = '上传中…';
       const nextEntry = {
         title: host.querySelector('#bm-title').value.trim(),
         url: host.querySelector('#bm-url').value.trim(),
         folder: host.querySelector('#bm-folder').value.trim() || '书签栏'
       };
-      if (existing) {
-        storeMod.updateBookmarkInTree(state.bookmarksDoc.bar, existing.url, existing.folder, nextEntry);
-      } else {
-        storeMod.addBookmarkToTree(state.bookmarksDoc.bar, nextEntry);
+      try {
+        await commitBookmarksChange(function (draftBar) {
+          if (existing) {
+            storeMod.updateBookmarkInTree(draftBar, existing.url, existing.folder, nextEntry);
+          } else {
+            storeMod.addBookmarkToTree(draftBar, nextEntry);
+          }
+        }, existing ? 'chore(arkive): update bookmark' : 'feat(arkive): add bookmark');
+        closeAllModals();
+        renderBookmarksTab();
+        toast('书签已保存并同步');
+      } catch (err) {
+        state.hasUnsavedDraft = true;
+        errEl.textContent = err.message || '保存失败';
+        errEl.hidden = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存';
       }
-      closeAllModals();
-      renderBookmarksTab();
-      toast('书签已保存并同步');
-      await pushBookmarksFile(existing ? 'chore(arkive): update bookmark' : 'feat(arkive): add bookmark');
     });
   }
 
@@ -1447,8 +1537,8 @@
             (fieldsHtml ? '<div class="note-fields-box">' + fieldsHtml + '</div>' : '') +
             (n.content
               ? '<div class="note-content-wrap">' +
-                  '<pre class="note-content">' + esc(n.content) + '</pre>' +
-                  '<button class="btn btn-ghost btn-sm" data-copy-note="' + esc(n.id) + '">复制正文</button>' +
+                  '<div class="note-md">' + markdownMod.render(n.content) + '</div>' +
+                  '<button class="btn btn-ghost btn-sm" data-copy-note="' + esc(n.id) + '">复制原文</button>' +
                 '</div>'
               : '') +
             '<div class="note-foot muted-text">更新于 ' + esc(formatTime(n.updatedAt)) + '</div>' +
@@ -1505,14 +1595,29 @@
       });
     });
 
+    stage.querySelectorAll('.md-code-copy').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const pre = btn.nextElementSibling;
+        if (pre) copyText(pre.textContent || '', false);
+      });
+    });
+
     stage.querySelectorAll('[data-note-pin]').forEach(function (btn) {
       btn.addEventListener('click', async function () {
-        const n = state.vault.notes.find(function (x) { return x.id === btn.getAttribute('data-note-pin'); });
-        if (!n) return;
-        n.pinned = !n.pinned;
-        n.updatedAt = new Date().toISOString();
-        renderNotesTab();
-        await pushVaultWithConflictMerge('chore(arkive): toggle note pin');
+        if (state.syncing) return;
+        const nid = btn.getAttribute('data-note-pin');
+        try {
+          await commitVaultChange(function (draft) {
+            const n = draft.notes.find(function (x) { return x.id === nid; });
+            if (!n) return false;
+            n.pinned = !n.pinned;
+            n.updatedAt = new Date().toISOString();
+          }, 'chore(arkive): toggle note pin');
+          renderNotesTab();
+          toast('已更新置顶状态并同步');
+        } catch (err) {
+          toast(err.message || '置顶失败', 'error');
+        }
       });
     });
 
@@ -1569,14 +1674,25 @@
             '<div id="nt-fields-editor" class="fields-editor"></div>' +
           '</div>' +
           '<div class="field-group">' +
-            '<label>正文笔记 / 备注</label>' +
-            '<textarea id="nt-content" rows="5" placeholder="记录任意私密文案、命令、恢复码或项目说明…">' + esc(existing ? existing.content : '') + '</textarea>' +
+            '<label>正文笔记（支持 Markdown 自动排版，Ctrl+S 快捷保存）</label>' +
+            '<div class="md-toolbar">' +
+              '<button type="button" class="md-tool-btn" data-md-act="h2" title="标题">H</button>' +
+              '<button type="button" class="md-tool-btn" data-md-act="bold" title="加粗"><strong>B</strong></button>' +
+              '<button type="button" class="md-tool-btn" data-md-act="code" title="代码块">&lt;/&gt;</button>' +
+              '<button type="button" class="md-tool-btn" data-md-act="list" title="列表">• 列表</button>' +
+              '<button type="button" class="md-tool-btn" data-md-act="task" title="待办">☐ 待办</button>' +
+              '<button type="button" class="md-tool-btn" data-md-act="link" title="链接">🔗 链接</button>' +
+              '<button type="button" class="md-tool-btn" id="btn-md-preview" style="margin-left:auto">预览</button>' +
+            '</div>' +
+            '<textarea id="nt-content" rows="7" placeholder="支持 # 标题、**加粗**、- 列表、```代码块``` 以及自动识别 https:// 链接…">' + esc(existing ? existing.content : '') + '</textarea>' +
+            '<div id="nt-md-preview" class="note-md md-preview-pane" hidden></div>' +
           '</div>' +
+          '<div id="nt-err" class="error-banner" hidden></div>' +
           '<div class="modal-footer between">' +
             (existing ? '<button type="button" id="nt-delete" class="btn btn-danger">删除</button>' : '<span></span>') +
             '<div class="row-gap">' +
               '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
-              '<button type="submit" class="btn btn-primary">保存</button>' +
+              '<button type="submit" id="nt-submit" class="btn btn-primary">保存</button>' +
             '</div>' +
           '</div>' +
         '</form>' +
@@ -1693,21 +1809,121 @@
       renderFieldsEditor();
     });
 
+    const errEl = host.querySelector('#nt-err');
+    const contentTa = host.querySelector('#nt-content');
+    const previewPane = host.querySelector('#nt-md-preview');
+    const previewBtn = host.querySelector('#btn-md-preview');
+
+    host.querySelector('#note-form').addEventListener('input', function () {
+      state.hasUnsavedDraft = true;
+    });
+
+    function insertMarkdown(act) {
+      if (!previewPane.hidden) {
+        previewPane.hidden = true;
+        contentTa.hidden = false;
+        previewBtn.classList.remove('active');
+        previewBtn.textContent = '预览';
+      }
+      const start = contentTa.selectionStart;
+      const end = contentTa.selectionEnd;
+      const val = contentTa.value;
+      const sel = val.slice(start, end);
+      let insert = '';
+      let cursorOffset = 0;
+
+      if (act === 'h2') {
+        insert = '## ' + (sel || '标题');
+        cursorOffset = insert.length;
+      } else if (act === 'bold') {
+        insert = '**' + (sel || '加粗文字') + '**';
+        cursorOffset = sel ? insert.length : 6;
+      } else if (act === 'code') {
+        insert = '```\n' + (sel || '命令或代码') + '\n```';
+        cursorOffset = insert.length;
+      } else if (act === 'list') {
+        insert = '- ' + (sel || '列表项');
+        cursorOffset = insert.length;
+      } else if (act === 'task') {
+        insert = '- [ ] ' + (sel || '待办事项');
+        cursorOffset = insert.length;
+      } else if (act === 'link') {
+        insert = '[' + (sel || '链接名称') + '](https://)';
+        cursorOffset = insert.length - 1;
+      }
+      contentTa.value = val.slice(0, start) + insert + val.slice(end);
+      contentTa.focus();
+      contentTa.setSelectionRange(start + cursorOffset, start + cursorOffset);
+      state.hasUnsavedDraft = true;
+    }
+
+    host.querySelectorAll('[data-md-act]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        insertMarkdown(btn.getAttribute('data-md-act'));
+      });
+    });
+
+    previewBtn.addEventListener('click', function () {
+      const showing = !previewPane.hidden;
+      if (showing) {
+        previewPane.hidden = true;
+        contentTa.hidden = false;
+        previewBtn.classList.remove('active');
+        previewBtn.textContent = '预览';
+      } else {
+        previewPane.innerHTML = markdownMod.render(contentTa.value) || '<span class="muted-text">暂无正文内容</span>';
+        previewPane.hidden = false;
+        contentTa.hidden = true;
+        previewBtn.classList.add('active');
+        previewBtn.textContent = '编辑';
+      }
+    });
+
+    contentTa.addEventListener('keydown', function (e) {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const s = contentTa.selectionStart;
+        const end = contentTa.selectionEnd;
+        contentTa.value = contentTa.value.slice(0, s) + '  ' + contentTa.value.slice(end);
+        contentTa.setSelectionRange(s + 2, s + 2);
+        state.hasUnsavedDraft = true;
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        host.querySelector('#note-form').requestSubmit();
+      }
+    });
+
     if (existing) {
       host.querySelector('#nt-delete').addEventListener('click', async function () {
         if (!confirm('确认删除笔记「' + existing.title + '」？')) return;
-        const now = new Date().toISOString();
-        existing.deletedAt = now;
-        existing.updatedAt = now;
-        closeAllModals();
-        renderNotesTab();
-        toast('已删除笔记');
-        await pushVaultWithConflictMerge('chore(arkive): delete note');
+        const delBtn = host.querySelector('#nt-delete');
+        errEl.hidden = true;
+        delBtn.disabled = true;
+        delBtn.textContent = '删除中…';
+        try {
+          await commitVaultChange(function (draft) {
+            const target = draft.notes.find(function (x) { return x.id === id; });
+            if (!target) return false;
+            const now = new Date().toISOString();
+            target.deletedAt = now;
+            target.updatedAt = now;
+          }, 'chore(arkive): delete note');
+          closeAllModals();
+          renderNotesTab();
+          toast('已删除笔记并同步');
+        } catch (err) {
+          errEl.textContent = err.message || '删除失败';
+          errEl.hidden = false;
+          delBtn.disabled = false;
+          delBtn.textContent = '删除';
+        }
       });
     }
 
     host.querySelector('#note-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      const saveBtn = host.querySelector('#nt-submit');
+      errEl.hidden = true;
       syncFieldsFromDom();
       const now = new Date().toISOString();
       const cleanFields = fields.filter(function (f) { return f.label || f.value; });
@@ -1716,23 +1932,36 @@
         title: host.querySelector('#nt-title').value.trim(),
         tags: tags,
         fields: cleanFields,
-        content: host.querySelector('#nt-content').value
+        content: contentTa.value
       };
-      if (existing) {
-        Object.assign(existing, data, { updatedAt: now });
-      } else {
-        state.vault.notes.push(Object.assign({
-          id: storeMod.uuid(),
-          pinned: false,
-          createdAt: now,
-          updatedAt: now,
-          deletedAt: null
-        }, data));
+      saveBtn.disabled = true;
+      saveBtn.textContent = '上传中…';
+      try {
+        await commitVaultChange(function (draft) {
+          if (existing) {
+            const target = draft.notes.find(function (x) { return x.id === id; });
+            if (!target) return false;
+            Object.assign(target, data, { updatedAt: now });
+          } else {
+            draft.notes.push(Object.assign({
+              id: storeMod.uuid(),
+              pinned: false,
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: null
+            }, data));
+          }
+        }, existing ? 'chore(arkive): update note' : 'feat(arkive): add note');
+        closeAllModals();
+        renderNotesTab();
+        toast('笔记已保存并同步');
+      } catch (err) {
+        state.hasUnsavedDraft = true;
+        errEl.textContent = err.message || '保存失败';
+        errEl.hidden = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存';
       }
-      closeAllModals();
-      renderNotesTab();
-      toast('笔记已保存');
-      await pushVaultWithConflictMerge(existing ? 'chore(arkive): update note' : 'feat(arkive): add note');
     });
 
     renderFieldsEditor();
@@ -1753,21 +1982,11 @@
       '<div class="page-header">' +
         '<div>' +
           '<h1>设置</h1>' +
-          '<p class="page-sub">GitHub 私有库同步、跨设备迁移、安全策略与历史版本</p>' +
-        '</div>' +
-        '<div class="header-actions">' +
-          '<button id="btn-set-sync" class="btn btn-primary" title="从 GitHub 私有库拉取最新的动态码、书签与笔记；本机新增或修改会自动上传">拉取全库最新</button>' +
-          '<button id="btn-set-lock" class="btn btn-ghost" title="立即清除内存中的主密码与解密数据，退回免密模式">立即锁定</button>' +
+          '<p class="page-sub">GitHub 私有库连接、设置同步码、安全策略与历史版本</p>' +
         '</div>' +
       '</div>' +
 
       '<div class="settings-stack">' +
-        '<section class="settings-card">' +
-          '<div class="muted-text" style="font-size:12.5px;display:flex;flex-direction:column;gap:4px">' +
-            '<div><strong style="color:#fff">拉取全库最新</strong>：手动从 GitHub 私有库拉取最新的动态码、书签与笔记（你在本机新增/编辑的内容本身会自动上传）。</div>' +
-            '<div><strong style="color:#fff">立即锁定</strong>：立刻清除浏览器内存中的主密码与明文笔记，重新锁定「笔记」和「设置」（动态码与书签仍可免密查看）。</div>' +
-          '</div>' +
-        '</section>' +
         '<section class="settings-card">' +
           '<h2>GitHub 私有库连接</h2>' +
           '<p class="muted-text">当前仓库：<code>' + esc(cfg.owner + '/' + cfg.repo) + '</code>（分支 <code>' + esc(cfg.branch) + '</code>，文件 <code>' + esc(cfg.filePath) + '</code>）</p>' +
@@ -1832,20 +2051,6 @@
           '</div>' +
         '</section>' +
       '</div>';
-
-    $('btn-set-sync').addEventListener('click', async function () {
-      try {
-        await pullAndDecryptVault();
-        renderAll();
-        toast('同步完成');
-      } catch (err) {
-        toast('同步失败：' + (err.message || err), 'error');
-      }
-    });
-
-    $('btn-set-lock').addEventListener('click', function () {
-      lockVault('已手动锁定');
-    });
 
     $('update-repo-form').addEventListener('submit', async function (e) {
       e.preventDefault();
@@ -1922,8 +2127,12 @@
           if (!pwd) return;
           decrypted = await cryptoMod.decryptVault(env, pwd);
         }
-        state.vault = storeMod.mergeVaults(state.vault, decrypted);
-        await pushVaultWithConflictMerge('feat(arkive): merge imported backup');
+        await commitVaultChange(function (draft) {
+          const merged = storeMod.mergeVaults(draft, decrypted);
+          draft.totps = merged.totps;
+          draft.bookmarks = merged.bookmarks;
+          draft.notes = merged.notes;
+        }, 'feat(arkive): merge imported backup');
         renderAll();
         toast('已解密并合并导入备份');
       } catch (err) {
@@ -2264,14 +2473,8 @@
       btn.textContent = '重新加密上传中…';
       try {
         const newEncPat = await cryptoMod.encryptPat(state.pat, newP);
-        const oldPwd = state.masterPassword;
+        await commitVaultChange(function () {}, 'security(arkive): rotate master password', newP);
         state.masterPassword = newP;
-        try {
-          await pushVaultWithConflictMerge('security(arkive): rotate master password');
-        } catch (err) {
-          state.masterPassword = oldPwd;
-          throw err;
-        }
         state.config.encryptedPat = newEncPat;
         storeMod.saveConfig(state.config);
         closeAllModals();
@@ -2328,8 +2531,12 @@
           try {
             const env = await githubMod.fetchVaultAtCommit(state.config, state.pat, sha);
             const decrypted = await cryptoMod.decryptVault(env, state.masterPassword);
-            state.vault = storeMod.normalizeVault(decrypted);
-            await pushVaultWithConflictMerge('revert(arkive): restore vault from ' + sha.slice(0, 7));
+            const norm = storeMod.normalizeVault(decrypted);
+            await commitVaultChange(function (draft) {
+              draft.totps = norm.totps;
+              draft.bookmarks = norm.bookmarks;
+              draft.notes = norm.notes;
+            }, 'revert(arkive): restore vault from ' + sha.slice(0, 7));
             closeAllModals();
             renderAll();
             toast('已恢复到历史版本 ' + sha.slice(0, 7));
@@ -2368,12 +2575,30 @@
       });
     });
 
-    // Lock status pill click
-    const lockPill = $('lock-status-pill');
-    if (lockPill) {
-      lockPill.addEventListener('click', function () {
+    // Unified Sidebar Sync & Lock buttons
+    const sideSyncBtn = $('btn-sidebar-sync');
+    if (sideSyncBtn) {
+      sideSyncBtn.addEventListener('click', function () {
+        if (state.syncing) return;
+        closeMobileSidebar();
+        requireUnlocked(async function () {
+          try {
+            await pullAndDecryptVault();
+            renderAll();
+            toast('已拉取云端最新数据');
+          } catch (err) {
+            toast('同步失败：' + (err.message || err), 'error');
+          }
+        });
+      });
+    }
+
+    const sideLockBtn = $('btn-sidebar-lock');
+    if (sideLockBtn) {
+      sideLockBtn.addEventListener('click', function () {
         closeMobileSidebar();
         if (state.unlocked) {
+          if (state.hasUnsavedDraft && !confirm('当前有未保存或上传失败的编辑内容，确认立即锁定并放弃？')) return;
           lockVault('已手动锁定');
         } else if (state.config && state.config.encryptedPat) {
           openUnlockModal();
@@ -2382,6 +2607,14 @@
         }
       });
     }
+
+    // Warn before leaving page if syncing or unsaved/failed draft exists
+    window.addEventListener('beforeunload', function (e) {
+      if (state.syncing || state.hasUnsavedDraft) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
 
     // Mobile drawer controls
     const menuBtn = $('mobile-menu-btn');

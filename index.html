@@ -14,6 +14,11 @@
   <link rel="stylesheet" href="./css/app.css" />
 </head>
 <body>
+  <!-- Global 2px Top Sync Progress Bar -->
+  <div id="top-progress" class="top-progress" aria-hidden="true">
+    <div class="top-progress-bar"></div>
+  </div>
+
   <div class="app-shell">
     <!-- Mobile Top Bar (toggles the exact same unified sidebar) -->
     <header class="mobile-topbar">
@@ -43,7 +48,10 @@
             <div class="brand-sub">E2E Encrypted Vault</div>
           </div>
         </div>
-        <button id="lock-status-pill" class="lock-pill locked" type="button">已锁定</button>
+        <div class="sidebar-actions">
+          <button id="btn-sidebar-sync" class="sidebar-action-btn" type="button" title="从 GitHub 私有库拉取最新动态码、笔记与书签">同步</button>
+          <button id="btn-sidebar-lock" class="sidebar-action-btn" type="button" title="解锁或立即锁定敏感数据">解锁</button>
+        </div>
       </div>
 
       <nav class="sidebar-nav">
@@ -58,16 +66,6 @@
           <span class="nav-lock" hidden>🔒</span>
         </button>
 
-        <button type="button" class="nav-item" data-nav="bookmarks">
-          <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
-              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-            </svg>
-          </span>
-          <span class="nav-label">书签</span>
-          <span class="nav-lock" hidden>🔒</span>
-        </button>
-
         <button type="button" class="nav-item" data-nav="notes">
           <span class="nav-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -79,6 +77,16 @@
           </span>
           <span class="nav-label">笔记</span>
           <span class="nav-lock">🔒</span>
+        </button>
+
+        <button type="button" class="nav-item" data-nav="bookmarks">
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+            </svg>
+          </span>
+          <span class="nav-label">书签</span>
+          <span class="nav-lock" hidden>🔒</span>
         </button>
 
         <button type="button" class="nav-item" data-nav="settings">
@@ -120,6 +128,7 @@
   <script defer src="./js/github.js"></script>
   <script defer src="./js/store.js"></script>
   <script defer src="./js/qr.js"></script>
+  <script defer src="./js/markdown.js"></script>
   <script defer src="./js/app.js"></script>
 </body>
 </html>
