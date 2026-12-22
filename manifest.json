@@ -1,0 +1,17 @@
+{
+  "name": "Arkive",
+  "short_name": "Arkive",
+  "description": "纯网页端到端加密个人保险库与 2FA 动态验证码工具",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
