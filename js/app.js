@@ -150,7 +150,7 @@
     if (!state.config || !state.config.encryptedPat) {
       state.activeTab = 'settings';
       renderAll();
-      toast('请先在设置中初始化仓库或导入设备同步码');
+      toast('请先在设置中初始化仓库或导入设置同步码');
       return;
     }
     state.pendingAction = actionFn;
@@ -470,7 +470,7 @@
           '<div class="empty-title">' + (all.length === 0 ? '暂无动态码' : '没有匹配的动态码') + '</div>' +
           '<p class="muted-text">' +
             (!isConfigured
-              ? '先前往「设置」连接你的 GitHub 私有库，或导入其他设备的加密同步码。'
+              ? '先前往「设置」连接你的 GitHub 私有库，或导入其他设备的设置同步码。'
               : (all.length === 0
                   ? '支持手机扫码、上传/粘贴截图（含 Google Authenticator 批量导出二维码）或手动粘贴密钥。'
                   : '换个关键词试试。')) +
@@ -1704,10 +1704,10 @@
         '</section>' +
 
         '<section class="settings-card">' +
-          '<h2>跨设备同步码（新手机 / 新电脑快速接入）</h2>' +
+          '<h2>设置同步码（新手机 / 新电脑快速接入）</h2>' +
           '<p class="muted-text">将仓库配置与 Token 用你的主密码加密打包成口令与二维码。新设备扫码或粘贴后输入主密码即可接入，无需手抄 Token。</p>' +
           '<div class="row-gap">' +
-            '<button id="btn-gen-device-code" class="btn btn-primary">生成加密设备同步码 / 二维码</button>' +
+            '<button id="btn-gen-device-code" class="btn btn-primary">生成设置同步码 / 二维码</button>' +
           '</div>' +
         '</section>' +
 
@@ -1864,7 +1864,7 @@
       '<div class="page-header">' +
         '<div>' +
           '<h1>初始化 Arkive</h1>' +
-          '<p class="page-sub">首次在这台设备使用：连接你的 GitHub 私有库，或导入已有设备的加密同步码</p>' +
+          '<p class="page-sub">首次在这台设备使用：连接你的 GitHub 私有库，或导入已有设备的设置同步码</p>' +
         '</div>' +
       '</div>' +
       '<div class="settings-stack">' +
@@ -1891,11 +1891,11 @@
         '</section>' +
 
         '<section class="settings-card">' +
-          '<h2>方式二：导入加密设备同步码（新手机 / 新电脑）</h2>' +
-          '<p class="muted-text">在已配置的设备上生成 <code>ARKIVE1:...</code> 同步码或二维码，在此导入并输入主密码即可自动接管。</p>' +
+          '<h2>方式二：导入设置同步码（新手机 / 新电脑）</h2>' +
+          '<p class="muted-text">在已配置的设备上生成 <code>ARKIVE1:...</code> 设置同步码或二维码，在此导入并输入主密码即可自动接管。</p>' +
           '<div class="import-methods">' +
             (showCamera ? '<button type="button" id="setup-scan-cam" class="btn btn-ghost">手机扫码</button>' : '') +
-            '<label class="btn btn-ghost file-btn">上传同步码二维码图片<input id="setup-qr-file" type="file" accept="image/*" hidden /></label>' +
+            '<label class="btn btn-ghost file-btn">上传设置同步码二维码图片<input id="setup-qr-file" type="file" accept="image/*" hidden /></label>' +
           '</div>' +
           '<div id="setup-camera-box" class="camera-box" hidden>' +
             '<video id="setup-qr-video" playsinline muted></video>' +
@@ -1903,7 +1903,7 @@
             '<button type="button" id="setup-stop-cam" class="btn btn-ghost btn-sm">关闭摄像头</button>' +
           '</div>' +
           '<form id="import-device-form" class="form-grid">' +
-            '<div class="field-group"><label>加密同步码（也可直接 Ctrl+V 粘贴二维码截图）</label><textarea id="imp-code" rows="2" placeholder="ARKIVE1:..." required></textarea></div>' +
+            '<div class="field-group"><label>设置同步码（也可直接 Ctrl+V 粘贴二维码截图）</label><textarea id="imp-code" rows="2" placeholder="ARKIVE1:..." required></textarea></div>' +
             '<div class="field-group"><label>主密码</label><input id="imp-pwd" type="password" placeholder="输入你的主密码" required /></div>' +
             '<div id="imp-error" class="error-banner" hidden></div>' +
             '<div><button type="submit" id="imp-submit" class="btn btn-primary">解密导入并同步</button></div>' +
@@ -1925,9 +1925,9 @@
           try {
             const text = await qrMod.decodeFileOrBlob(blob);
             $('imp-code').value = text;
-            toast('已识别设备同步码二维码');
+            toast('已识别设置同步码二维码');
           } catch (_err) {
-            toast('未识别到同步码二维码', 'error');
+            toast('未识别到设置同步码二维码', 'error');
           }
           return;
         }
@@ -1941,7 +1941,7 @@
       if (!f) return;
       try {
         $('imp-code').value = await qrMod.decodeFileOrBlob(f);
-        toast('已识别设备同步码二维码');
+        toast('已识别设置同步码二维码');
       } catch (_err) {
         toast('未识别到清晰的二维码', 'error');
       }
@@ -1959,7 +1959,7 @@
               camBox.hidden = true;
               state.activeCameraStop = null;
               $('imp-code').value = text;
-              toast('已扫码读取设备同步码');
+              toast('已扫码读取设置同步码');
             },
             function (err) {
               camBox.hidden = true;
@@ -2057,7 +2057,7 @@
       try {
         const payload = await cryptoMod.decodeSetupCode(code, pwd);
         if (!payload || !payload.owner || !payload.repo || !payload.pat) {
-          throw new Error('同步码内容不完整');
+          throw new Error('设置同步码内容不完整');
         }
         const encryptedPat = await cryptoMod.encryptPat(payload.pat, pwd);
         const cfg = {
@@ -2086,8 +2086,8 @@
         state.pat = null;
         state.unlocked = false;
         let msg = err && err.message ? err.message : '导入失败';
-        if (msg === 'INVALID_PASSWORD_OR_CORRUPT') msg = '主密码错误或同步码已损坏';
-        if (msg === 'INVALID_SETUP_CODE') msg = '同步码格式无效（需以 ARKIVE1: 开头）';
+        if (msg === 'INVALID_PASSWORD_OR_CORRUPT') msg = '主密码错误或设置同步码已损坏';
+        if (msg === 'INVALID_SETUP_CODE') msg = '设置同步码格式无效（需以 ARKIVE1: 开头）';
         errEl.textContent = msg;
         errEl.hidden = false;
         btn.disabled = false;
@@ -2108,7 +2108,7 @@
     const host = openModal(
       '<div class="modal-card modal-sm">' +
         '<div class="modal-header">' +
-          '<h2>加密设备同步码</h2>' +
+          '<h2>设置同步码</h2>' +
           '<button class="icon-btn" data-close-modal>✕</button>' +
         '</div>' +
         '<div class="modal-body center-col">' +
@@ -2116,7 +2116,7 @@
           '<div id="dev-qr-box"></div>' +
           '<textarea id="dev-code-text" rows="3" readonly class="mono" style="width:100%">' + esc(code) + '</textarea>' +
           '<div class="modal-footer">' +
-            '<button type="button" id="btn-copy-dev-code" class="btn btn-primary">复制同步码</button>' +
+            '<button type="button" id="btn-copy-dev-code" class="btn btn-primary">复制设置同步码</button>' +
             '<button type="button" class="btn btn-ghost" data-close-modal>关闭</button>' +
           '</div>' +
         '</div>' +
@@ -2137,7 +2137,7 @@
           '<button class="icon-btn" data-close-modal>✕</button>' +
         '</div>' +
         '<form id="chg-pwd-form" class="modal-body">' +
-          '<p class="muted-text">修改后将用新主密码重新加密本地 Token 与 GitHub 私有库密文文件。其他已配置设备需重新导入设备同步码或重新输入新主密码。</p>' +
+          '<p class="muted-text">修改后将用新主密码重新加密本地 Token 与 GitHub 私有库密文文件。其他已配置设备需重新导入设置同步码或重新输入新主密码。</p>' +
           '<div class="field-group"><label>当前主密码</label><input id="cp-old" type="password" required /></div>' +
           '<div class="field-group"><label>新主密码</label><input id="cp-new" type="password" required /></div>' +
           '<div class="field-group"><label>确认新主密码</label><input id="cp-new2" type="password" required /></div>' +
