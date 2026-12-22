@@ -6,7 +6,6 @@
   const githubMod = root.Arkive.github;
   const storeMod = root.Arkive.store;
   const qrMod = root.Arkive.qr;
-  const markdownMod = root.Arkive.markdown;
 
   // --- Runtime State (sensitive fields kept ONLY in closure memory, wiped on lock) ---
   const state = {
@@ -1439,109 +1438,108 @@
     });
   }
 
-  // --- TAB 3: 笔记 (Merged Accounts + Passwords + Private Notes + Custom Fields) ---
+  // --- TAB 3: 笔记 (Ultra-Minimalist Plain Notes, Auto First-Line Title) ---
+  function getNoteFullText(note) {
+    if (!note) return '';
+    let text = String(note.content || '');
+    // Backward compatibility: preserve any legacy structured fields cleanly
+    if (Array.isArray(note.fields) && note.fields.length > 0) {
+      const fieldLines = note.fields
+        .filter(function (f) { return f && (f.label || f.value); })
+        .map(function (f) { return (f.label ? f.label + ': ' : '') + (f.value || ''); });
+      if (fieldLines.length > 0) {
+        const prefix = (note.title && (!text || text.indexOf(note.title) !== 0)) ? note.title + '\n' : '';
+        text = prefix + fieldLines.join('\n') + (text ? '\n\n' + text : '');
+      }
+    } else if (!text && note.title) {
+      text = note.title;
+    }
+    return text;
+  }
+
+  function extractNoteTitleAndBody(content, fallbackTitle) {
+    const normalized = String(content || '').replace(/\r\n/g, '\n');
+    const lines = normalized.split('\n');
+    let titleIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trim()) {
+        titleIdx = i;
+        break;
+      }
+    }
+    if (titleIdx === -1) {
+      return { title: fallbackTitle || '无标题笔记', preview: '' };
+    }
+    const rawTitle = lines[titleIdx].trim().replace(/^#{1,6}\s+/, '').trim();
+    const title = rawTitle || fallbackTitle || '无标题笔记';
+    const preview = lines.slice(titleIdx + 1).join('\n').trim();
+    return { title: title, preview: preview };
+  }
+
+  function renderPlainWithLinks(text) {
+    const escaped = esc(text);
+    return escaped.replace(/(https?:\/\/[^\s<>"'`]+)/g, function (match) {
+      let url = match;
+      let trailing = '';
+      while (/[.,;:!?)]$/.test(url)) {
+        trailing = url.slice(-1) + trailing;
+        url = url.slice(0, -1);
+      }
+      if (!url) return match;
+      return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>' + trailing;
+    });
+  }
+
   function renderNotesTab() {
     const stage = $('main-stage');
     const all = (state.vault ? state.vault.notes : []).filter(function (n) { return !n.deletedAt; });
-    const tagSet = new Set();
-    all.forEach(function (n) {
-      (n.tags || []).forEach(function (t) { tagSet.add(t); });
-    });
-    const tags = Array.from(tagSet).sort();
-
-    if (state.filter.noteTag !== 'ALL' && tags.indexOf(state.filter.noteTag) === -1) {
-      state.filter.noteTag = 'ALL';
-    }
 
     const q = state.search.notes.trim().toLowerCase();
     const list = all.filter(function (n) {
-      if (state.filter.noteTag !== 'ALL' && (n.tags || []).indexOf(state.filter.noteTag) === -1) return false;
       if (!q) return true;
-      const inFields = (n.fields || []).some(function (f) {
-        return (f.label || '').toLowerCase().includes(q) ||
-          (!f.secret && (f.value || '').toLowerCase().includes(q));
-      });
-      return (n.title || '').toLowerCase().includes(q) ||
-        (n.content || '').toLowerCase().includes(q) ||
-        (n.tags || []).join(' ').toLowerCase().includes(q) ||
-        inFields;
+      const fullText = getNoteFullText(n).toLowerCase();
+      return (n.title || '').toLowerCase().includes(q) || fullText.includes(q);
     }).sort(function (a, b) {
       if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
       return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
-    });
-
-    let tagPills = '<button class="pill' + (state.filter.noteTag === 'ALL' ? ' active' : '') + '" data-note-tag="ALL">全部 (' + all.length + ')</button>';
-    tags.forEach(function (t) {
-      tagPills += '<button class="pill' + (state.filter.noteTag === t ? ' active' : '') + '" data-note-tag="' + esc(t) + '">#' + esc(t) + '</button>';
     });
 
     let html =
       '<div class="page-header">' +
         '<div>' +
           '<h1>笔记</h1>' +
-          '<p class="page-sub">账号密码、服务器信息、项目链接与私密文案统一加密存储</p>' +
+          '<p class="page-sub">极简加密笔记 · 第一行自动作为标题 · 点击卡片直接编辑</p>' +
         '</div>' +
         '<div class="header-actions">' +
-          '<button id="btn-note-add-account" class="btn btn-ghost">+ 账号密码</button>' +
           '<button id="btn-note-add" class="btn btn-primary">+ 新建笔记</button>' +
         '</div>' +
       '</div>' +
       '<div class="toolbar">' +
-        '<input id="note-search" class="search-input" type="search" placeholder="搜索标题、标签、字段或正文…" value="' + esc(state.search.notes) + '" />' +
-      '</div>' +
-      (tags.length > 0 ? '<div class="pill-bar">' + tagPills + '</div>' : '');
+        '<input id="note-search" class="search-input" type="search" placeholder="搜索笔记内容…" value="' + esc(state.search.notes) + '" />' +
+      '</div>';
 
     if (list.length === 0) {
       html +=
         '<div class="empty-state">' +
-          '<div class="empty-title">' + (all.length === 0 ? '暂无笔记与账号记录' : '没有匹配的记录') + '</div>' +
-          '<p class="muted-text">点击右上角「+ 账号密码」快速创建带强密码生成器的登录卡片，或点「+ 新建笔记」记录任意私密文案和自定义字段。</p>' +
+          '<div class="empty-title">' + (all.length === 0 ? '暂无笔记' : '没有匹配的笔记') + '</div>' +
+          '<p class="muted-text">点击右上角「+ 新建笔记」直接开始记录，第一行会自动识别为标题。</p>' +
         '</div>';
     } else {
       html += '<div class="notes-grid">';
       list.forEach(function (n) {
-        let fieldsHtml = '';
-        (n.fields || []).forEach(function (f) {
-          const fk = n.id + ':' + f.id;
-          const isRevealed = state.revealedFields.has(fk);
-          const displayVal = f.secret && !isRevealed ? '••••••••••••' : (f.value || '');
-          fieldsHtml +=
-            '<div class="note-field-row">' +
-              '<span class="note-field-label">' + esc(f.label || '字段') + '</span>' +
-              '<span class="note-field-val' + (f.secret ? ' mono' : '') + '">' +
-                (f.type === 'url' && f.value && !f.secret
-                  ? '<a href="' + esc(f.value) + '" target="_blank" rel="noopener noreferrer">' + esc(f.value) + '</a>'
-                  : esc(displayVal)) +
-              '</span>' +
-              '<div class="note-field-btns">' +
-                (f.secret
-                  ? '<button class="icon-btn" data-reveal-field="' + esc(fk) + '" title="' + (isRevealed ? '隐藏' : '显示') + '">' + (isRevealed ? '隐' : '显') + '</button>'
-                  : '') +
-                '<button class="icon-btn" data-copy-field="' + esc(n.id) + '" data-field-id="' + esc(f.id) + '" title="复制">复</button>' +
-              '</div>' +
-            '</div>';
-        });
-
+        const fullText = getNoteFullText(n);
+        const parts = extractNoteTitleAndBody(fullText, n.title);
         html +=
-          '<div class="note-card">' +
-            '<div class="note-card-head">' +
-              '<div class="item-title-row">' +
-                '<span class="note-title">' + (n.pinned ? '<span class="pin-mark">★</span>' : '') + esc(n.title) + '</span>' +
-                (n.tags || []).map(function (t) { return '<span class="tag-chip">#' + esc(t) + '</span>'; }).join('') +
-              '</div>' +
+          '<div class="note-card-simple" data-open-note="' + esc(n.id) + '">' +
+            '<div class="note-card-simple-head">' +
+              '<div class="note-card-simple-title">' + (n.pinned ? '<span class="pin-mark">★</span>' : '') + esc(parts.title) + '</div>' +
               '<div class="row-gap">' +
-                '<button class="icon-btn" data-note-pin="' + esc(n.id) + '" title="置顶">' + (n.pinned ? '★' : '☆') + '</button>' +
-                '<button class="icon-btn" data-note-edit="' + esc(n.id) + '" title="编辑">✎</button>' +
+                '<button class="icon-btn" data-copy-note="' + esc(n.id) + '" title="复制全文">复</button>' +
+                '<button class="icon-btn" data-note-pin="' + esc(n.id) + '" title="' + (n.pinned ? '取消置顶' : '置顶') + '">' + (n.pinned ? '★' : '☆') + '</button>' +
               '</div>' +
             '</div>' +
-            (fieldsHtml ? '<div class="note-fields-box">' + fieldsHtml + '</div>' : '') +
-            (n.content
-              ? '<div class="note-content-wrap">' +
-                  '<div class="note-md">' + markdownMod.render(n.content) + '</div>' +
-                  '<button class="btn btn-ghost btn-sm" data-copy-note="' + esc(n.id) + '">复制原文</button>' +
-                '</div>'
-              : '') +
-            '<div class="note-foot muted-text">更新于 ' + esc(formatTime(n.updatedAt)) + '</div>' +
+            (parts.preview ? '<div class="note-preview">' + renderPlainWithLinks(parts.preview) + '</div>' : '') +
+            '<div class="note-foot muted-text">' + esc(formatTime(n.updatedAt)) + '</div>' +
           '</div>';
       });
       html += '</div>';
@@ -1559,51 +1557,26 @@
       });
     }
 
-    stage.querySelectorAll('[data-note-tag]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.filter.noteTag = btn.getAttribute('data-note-tag');
-        renderNotesTab();
-      });
-    });
+    $('btn-note-add').addEventListener('click', function () { openNoteEditor(null); });
 
-    $('btn-note-add').addEventListener('click', function () { openNoteModal(null, 'blank'); });
-    $('btn-note-add-account').addEventListener('click', function () { openNoteModal(null, 'account'); });
-
-    stage.querySelectorAll('[data-reveal-field]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        const fk = btn.getAttribute('data-reveal-field');
-        if (state.revealedFields.has(fk)) state.revealedFields.delete(fk);
-        else state.revealedFields.add(fk);
-        renderNotesTab();
-      });
-    });
-
-    stage.querySelectorAll('[data-copy-field]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        const nid = btn.getAttribute('data-copy-field');
-        const fid = btn.getAttribute('data-field-id');
-        const n = all.find(function (x) { return x.id === nid; });
-        const f = n && (n.fields || []).find(function (x) { return x.id === fid; });
-        if (f) copyText(f.value, !!f.secret);
+    stage.querySelectorAll('[data-open-note]').forEach(function (card) {
+      card.addEventListener('click', function (e) {
+        if (e.target.closest('a, button')) return;
+        openNoteEditor(card.getAttribute('data-open-note'));
       });
     });
 
     stage.querySelectorAll('[data-copy-note]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
         const n = all.find(function (x) { return x.id === btn.getAttribute('data-copy-note'); });
-        if (n) copyText(n.content, true);
-      });
-    });
-
-    stage.querySelectorAll('.md-code-copy').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        const pre = btn.nextElementSibling;
-        if (pre) copyText(pre.textContent || '', false);
+        if (n) copyText(getNoteFullText(n), true);
       });
     });
 
     stage.querySelectorAll('[data-note-pin]').forEach(function (btn) {
-      btn.addEventListener('click', async function () {
+      btn.addEventListener('click', async function (e) {
+        e.stopPropagation();
         if (state.syncing) return;
         const nid = btn.getAttribute('data-note-pin');
         try {
@@ -1620,282 +1593,134 @@
         }
       });
     });
-
-    stage.querySelectorAll('[data-note-edit]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        openNoteModal(btn.getAttribute('data-note-edit'), null);
-      });
-    });
   }
 
-  function openNoteModal(id, template) {
+  function openNoteEditor(id) {
     const existing = id ? state.vault.notes.find(function (x) { return x.id === id; }) : null;
-    let fields = existing
-      ? (existing.fields || []).map(function (f) { return Object.assign({}, f); })
-      : [];
-    let initialTags = existing ? (existing.tags || []).join(', ') : '';
-
-    if (!existing && template === 'account') {
-      fields = [
-        { id: storeMod.uuid(), label: '账号', value: '', type: 'text', secret: false },
-        { id: storeMod.uuid(), label: '密码', value: '', type: 'password', secret: true },
-        { id: storeMod.uuid(), label: '网址', value: '', type: 'url', secret: false }
-      ];
-      initialTags = '账号';
-    }
+    const initialText = existing ? getNoteFullText(existing) : '';
 
     const host = openModal(
-      '<div class="modal-card">' +
-        '<div class="modal-header">' +
-          '<h2>' + (existing ? '编辑笔记' : '新建笔记') + '</h2>' +
-          '<button class="icon-btn" data-close-modal>✕</button>' +
+      '<div class="note-editor-sheet">' +
+        '<div class="note-editor-bar">' +
+          '<button type="button" id="nt-back" class="btn btn-ghost btn-sm">← 返回</button>' +
+          '<div class="row-gap">' +
+            (existing ? '<button type="button" id="nt-copy" class="btn btn-ghost btn-sm">复制</button>' : '') +
+            (existing ? '<button type="button" id="nt-delete" class="btn btn-danger btn-sm">删除</button>' : '') +
+            '<button type="button" id="nt-submit" class="btn btn-primary btn-sm">保存</button>' +
+          '</div>' +
         '</div>' +
-        '<form id="note-form" class="modal-body">' +
-          (!existing
-            ? '<div class="template-bar">' +
-                '<span class="muted-text">快捷模板：</span>' +
-                '<button type="button" class="btn btn-ghost btn-sm" data-tpl="account">+ 账号密码</button>' +
-                '<button type="button" class="btn btn-ghost btn-sm" data-tpl="server">+ 服务器/SSH</button>' +
-                '<button type="button" class="btn btn-ghost btn-sm" data-tpl="blank">清空字段</button>' +
-              '</div>'
-            : '') +
-          '<div class="grid-2">' +
-            '<div class="field-group"><label>标题</label><input id="nt-title" type="text" value="' + esc(existing ? existing.title : '') + '" placeholder="例如 阿里云主账号 / 项目部署文档" required /></div>' +
-            '<div class="field-group"><label>标签（逗号分隔）</label><input id="nt-tags" type="text" value="' + esc(initialTags) + '" placeholder="账号, 服务器, 项目" /></div>' +
-          '</div>' +
-          '<div class="field-group">' +
-            '<div class="label-row">' +
-              '<label>结构化字段（账号、密码、链接、API Key 等）</label>' +
-              '<div class="row-gap">' +
-                '<button type="button" id="btn-add-text-field" class="btn btn-ghost btn-sm">+ 文本字段</button>' +
-                '<button type="button" id="btn-add-pass-field" class="btn btn-ghost btn-sm">+ 密码字段</button>' +
-              '</div>' +
-            '</div>' +
-            '<div id="nt-fields-editor" class="fields-editor"></div>' +
-          '</div>' +
-          '<div class="field-group">' +
-            '<label>正文笔记（支持 Markdown 自动排版，Ctrl+S 快捷保存）</label>' +
-            '<div class="md-toolbar">' +
-              '<button type="button" class="md-tool-btn" data-md-act="h2" title="标题">H</button>' +
-              '<button type="button" class="md-tool-btn" data-md-act="bold" title="加粗"><strong>B</strong></button>' +
-              '<button type="button" class="md-tool-btn" data-md-act="code" title="代码块">&lt;/&gt;</button>' +
-              '<button type="button" class="md-tool-btn" data-md-act="list" title="列表">• 列表</button>' +
-              '<button type="button" class="md-tool-btn" data-md-act="task" title="待办">☐ 待办</button>' +
-              '<button type="button" class="md-tool-btn" data-md-act="link" title="链接">🔗 链接</button>' +
-              '<button type="button" class="md-tool-btn" id="btn-md-preview" style="margin-left:auto">预览</button>' +
-            '</div>' +
-            '<textarea id="nt-content" rows="7" placeholder="支持 # 标题、**加粗**、- 列表、```代码块``` 以及自动识别 https:// 链接…">' + esc(existing ? existing.content : '') + '</textarea>' +
-            '<div id="nt-md-preview" class="note-md md-preview-pane" hidden></div>' +
-          '</div>' +
-          '<div id="nt-err" class="error-banner" hidden></div>' +
-          '<div class="modal-footer between">' +
-            (existing ? '<button type="button" id="nt-delete" class="btn btn-danger">删除</button>' : '<span></span>') +
-            '<div class="row-gap">' +
-              '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
-              '<button type="submit" id="nt-submit" class="btn btn-primary">保存</button>' +
-            '</div>' +
-          '</div>' +
-        '</form>' +
+        '<textarea id="nt-content" class="note-canvas-input" placeholder="第一行将自动作为标题&#10;&#10;在这里自由记录账号、项目链接、备忘或任意私密信息…">' + esc(initialText) + '</textarea>' +
+        '<div id="nt-err" class="error-banner note-editor-err" hidden></div>' +
+        '<div class="note-editor-foot">' +
+          '<span id="nt-foot-title" class="note-editor-foot-title"></span>' +
+          '<span id="nt-foot-count"></span>' +
+        '</div>' +
       '</div>'
     );
 
-    const fieldsBox = host.querySelector('#nt-fields-editor');
+    const ta = host.querySelector('#nt-content');
+    const errEl = host.querySelector('#nt-err');
+    const saveBtn = host.querySelector('#nt-submit');
+    const footTitle = host.querySelector('#nt-foot-title');
+    const footCount = host.querySelector('#nt-foot-count');
 
-    function syncFieldsFromDom() {
-      const rows = fieldsBox.querySelectorAll('.field-edit-row');
-      fields = Array.from(rows).map(function (row) {
-        return {
-          id: row.getAttribute('data-fid') || storeMod.uuid(),
-          label: row.querySelector('.fe-label').value.trim(),
-          type: row.querySelector('.fe-type').value,
-          value: row.querySelector('.fe-val').value,
-          secret: row.querySelector('.fe-secret').checked
-        };
-      });
+    function updateFooterMeta() {
+      const info = extractNoteTitleAndBody(ta.value, '无标题笔记');
+      footTitle.textContent = '标题：' + info.title;
+      footCount.textContent = ta.value.length + ' 字 · Ctrl+S 保存';
     }
 
-    function renderFieldsEditor() {
-      if (fields.length === 0) {
-        fieldsBox.innerHTML = '<div class="muted-text" style="font-size:12px;padding:6px 0">暂无字段，可按需添加账号、密码、网址等自定义字段。</div>';
+    updateFooterMeta();
+    setTimeout(function () {
+      ta.focus();
+      if (!existing) ta.setSelectionRange(0, 0);
+    }, 30);
+
+    ta.addEventListener('input', function () {
+      state.hasUnsavedDraft = ta.value !== initialText;
+      updateFooterMeta();
+    });
+
+    async function handleSave() {
+      const content = ta.value;
+      if (!content.trim()) {
+        errEl.textContent = '请输入笔记内容后再保存';
+        errEl.hidden = false;
+        ta.focus();
         return;
       }
-      let h = '';
-      fields.forEach(function (f, idx) {
-        h +=
-          '<div class="field-edit-row" data-fid="' + esc(f.id) + '">' +
-            '<input class="fe-label" type="text" value="' + esc(f.label) + '" placeholder="字段名" />' +
-            '<select class="fe-type">' +
-              '<option value="text"' + (f.type === 'text' ? ' selected' : '') + '>文本</option>' +
-              '<option value="password"' + (f.type === 'password' ? ' selected' : '') + '>密码</option>' +
-              '<option value="url"' + (f.type === 'url' ? ' selected' : '') + '>网址</option>' +
-            '</select>' +
-            '<input class="fe-val mono" type="text" value="' + esc(f.value) + '" placeholder="字段值" />' +
-            '<label class="fe-secret-lbl" title="默认隐藏显示"><input class="fe-secret" type="checkbox"' + (f.secret ? ' checked' : '') + ' /> 隐藏</label>' +
-            (f.type === 'password'
-              ? '<button type="button" class="btn btn-ghost btn-sm fe-gen" data-idx="' + idx + '" title="生成强密码">生成</button>'
-              : '') +
-            '<button type="button" class="icon-btn fe-del" data-idx="' + idx + '" title="移除">✕</button>' +
-          '</div>';
-      });
-      fieldsBox.innerHTML = h;
+      errEl.hidden = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中…';
+      const now = new Date().toISOString();
+      const derivedTitle = extractNoteTitleAndBody(content, '无标题笔记').title;
 
-      fieldsBox.querySelectorAll('.fe-type').forEach(function (sel) {
-        sel.addEventListener('change', function () {
-          syncFieldsFromDom();
-          const row = sel.closest('.field-edit-row');
-          const fid = row.getAttribute('data-fid');
-          const f = fields.find(function (x) { return x.id === fid; });
-          if (f && f.type === 'password') f.secret = true;
-          renderFieldsEditor();
-        });
-      });
-
-      fieldsBox.querySelectorAll('.fe-gen').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          syncFieldsFromDom();
-          const idx = Number(btn.getAttribute('data-idx'));
-          if (fields[idx]) {
-            fields[idx].value = storeMod.generatePassword({ length: 18, upper: true, lower: true, digits: true, symbols: true });
-            renderFieldsEditor();
-            toast('已生成 18 位强密码');
+      try {
+        await commitVaultChange(function (draft) {
+          if (existing) {
+            const target = draft.notes.find(function (x) { return x.id === id; });
+            if (!target) return false;
+            target.title = derivedTitle;
+            target.content = content;
+            target.fields = [];
+            target.tags = [];
+            target.updatedAt = now;
+          } else {
+            draft.notes.push({
+              id: storeMod.uuid(),
+              title: derivedTitle,
+              content: content,
+              fields: [],
+              tags: [],
+              pinned: false,
+              createdAt: now,
+              updatedAt: now,
+              deletedAt: null
+            });
           }
-        });
-      });
-
-      fieldsBox.querySelectorAll('.fe-del').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-          syncFieldsFromDom();
-          fields.splice(Number(btn.getAttribute('data-idx')), 1);
-          renderFieldsEditor();
-        });
-      });
+        }, existing ? 'chore(arkive): update note' : 'feat(arkive): add note');
+        closeAllModals();
+        renderNotesTab();
+        toast('笔记已保存并同步');
+      } catch (err) {
+        state.hasUnsavedDraft = true;
+        errEl.textContent = err.message || '保存失败';
+        errEl.hidden = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存';
+      }
     }
 
-    host.querySelectorAll('[data-tpl]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        const tpl = btn.getAttribute('data-tpl');
-        const tagsEl = host.querySelector('#nt-tags');
-        if (tpl === 'account') {
-          fields = [
-            { id: storeMod.uuid(), label: '账号', value: '', type: 'text', secret: false },
-            { id: storeMod.uuid(), label: '密码', value: '', type: 'password', secret: true },
-            { id: storeMod.uuid(), label: '网址', value: '', type: 'url', secret: false }
-          ];
-          if (!tagsEl.value.trim()) tagsEl.value = '账号';
-        } else if (tpl === 'server') {
-          fields = [
-            { id: storeMod.uuid(), label: '主机 IP', value: '', type: 'text', secret: false },
-            { id: storeMod.uuid(), label: '端口', value: '22', type: 'text', secret: false },
-            { id: storeMod.uuid(), label: '用户名', value: 'root', type: 'text', secret: false },
-            { id: storeMod.uuid(), label: '密码 / 密钥', value: '', type: 'password', secret: true }
-          ];
-          if (!tagsEl.value.trim()) tagsEl.value = '服务器';
-        } else {
-          fields = [];
-        }
-        renderFieldsEditor();
-      });
+    saveBtn.addEventListener('click', handleSave);
+
+    host.querySelector('#nt-back').addEventListener('click', function () {
+      if (state.hasUnsavedDraft && !confirm('当前笔记有未保存的改动，确认放弃并返回？')) return;
+      closeAllModals();
     });
 
-    host.querySelector('#btn-add-text-field').addEventListener('click', function () {
-      syncFieldsFromDom();
-      fields.push({ id: storeMod.uuid(), label: '', value: '', type: 'text', secret: false });
-      renderFieldsEditor();
-    });
-
-    host.querySelector('#btn-add-pass-field').addEventListener('click', function () {
-      syncFieldsFromDom();
-      fields.push({ id: storeMod.uuid(), label: '密码', value: '', type: 'password', secret: true });
-      renderFieldsEditor();
-    });
-
-    const errEl = host.querySelector('#nt-err');
-    const contentTa = host.querySelector('#nt-content');
-    const previewPane = host.querySelector('#nt-md-preview');
-    const previewBtn = host.querySelector('#btn-md-preview');
-
-    host.querySelector('#note-form').addEventListener('input', function () {
-      state.hasUnsavedDraft = true;
-    });
-
-    function insertMarkdown(act) {
-      if (!previewPane.hidden) {
-        previewPane.hidden = true;
-        contentTa.hidden = false;
-        previewBtn.classList.remove('active');
-        previewBtn.textContent = '预览';
-      }
-      const start = contentTa.selectionStart;
-      const end = contentTa.selectionEnd;
-      const val = contentTa.value;
-      const sel = val.slice(start, end);
-      let insert = '';
-      let cursorOffset = 0;
-
-      if (act === 'h2') {
-        insert = '## ' + (sel || '标题');
-        cursorOffset = insert.length;
-      } else if (act === 'bold') {
-        insert = '**' + (sel || '加粗文字') + '**';
-        cursorOffset = sel ? insert.length : 6;
-      } else if (act === 'code') {
-        insert = '```\n' + (sel || '命令或代码') + '\n```';
-        cursorOffset = insert.length;
-      } else if (act === 'list') {
-        insert = '- ' + (sel || '列表项');
-        cursorOffset = insert.length;
-      } else if (act === 'task') {
-        insert = '- [ ] ' + (sel || '待办事项');
-        cursorOffset = insert.length;
-      } else if (act === 'link') {
-        insert = '[' + (sel || '链接名称') + '](https://)';
-        cursorOffset = insert.length - 1;
-      }
-      contentTa.value = val.slice(0, start) + insert + val.slice(end);
-      contentTa.focus();
-      contentTa.setSelectionRange(start + cursorOffset, start + cursorOffset);
-      state.hasUnsavedDraft = true;
-    }
-
-    host.querySelectorAll('[data-md-act]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        insertMarkdown(btn.getAttribute('data-md-act'));
-      });
-    });
-
-    previewBtn.addEventListener('click', function () {
-      const showing = !previewPane.hidden;
-      if (showing) {
-        previewPane.hidden = true;
-        contentTa.hidden = false;
-        previewBtn.classList.remove('active');
-        previewBtn.textContent = '预览';
-      } else {
-        previewPane.innerHTML = markdownMod.render(contentTa.value) || '<span class="muted-text">暂无正文内容</span>';
-        previewPane.hidden = false;
-        contentTa.hidden = true;
-        previewBtn.classList.add('active');
-        previewBtn.textContent = '编辑';
-      }
-    });
-
-    contentTa.addEventListener('keydown', function (e) {
+    ta.addEventListener('keydown', function (e) {
       if (e.key === 'Tab') {
         e.preventDefault();
-        const s = contentTa.selectionStart;
-        const end = contentTa.selectionEnd;
-        contentTa.value = contentTa.value.slice(0, s) + '  ' + contentTa.value.slice(end);
-        contentTa.setSelectionRange(s + 2, s + 2);
-        state.hasUnsavedDraft = true;
+        const s = ta.selectionStart;
+        const end = ta.selectionEnd;
+        ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
+        ta.setSelectionRange(s + 2, s + 2);
+        state.hasUnsavedDraft = ta.value !== initialText;
+        updateFooterMeta();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        host.querySelector('#note-form').requestSubmit();
+        handleSave();
       }
     });
 
     if (existing) {
+      host.querySelector('#nt-copy').addEventListener('click', function () {
+        copyText(ta.value, true);
+      });
+
       host.querySelector('#nt-delete').addEventListener('click', async function () {
-        if (!confirm('确认删除笔记「' + existing.title + '」？')) return;
+        const titleLabel = extractNoteTitleAndBody(ta.value, existing.title).title;
+        if (!confirm('确认删除笔记「' + titleLabel + '」？')) return;
         const delBtn = host.querySelector('#nt-delete');
         errEl.hidden = true;
         delBtn.disabled = true;
@@ -1919,52 +1744,6 @@
         }
       });
     }
-
-    host.querySelector('#note-form').addEventListener('submit', async function (e) {
-      e.preventDefault();
-      const saveBtn = host.querySelector('#nt-submit');
-      errEl.hidden = true;
-      syncFieldsFromDom();
-      const now = new Date().toISOString();
-      const cleanFields = fields.filter(function (f) { return f.label || f.value; });
-      const tags = host.querySelector('#nt-tags').value.split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean);
-      const data = {
-        title: host.querySelector('#nt-title').value.trim(),
-        tags: tags,
-        fields: cleanFields,
-        content: contentTa.value
-      };
-      saveBtn.disabled = true;
-      saveBtn.textContent = '上传中…';
-      try {
-        await commitVaultChange(function (draft) {
-          if (existing) {
-            const target = draft.notes.find(function (x) { return x.id === id; });
-            if (!target) return false;
-            Object.assign(target, data, { updatedAt: now });
-          } else {
-            draft.notes.push(Object.assign({
-              id: storeMod.uuid(),
-              pinned: false,
-              createdAt: now,
-              updatedAt: now,
-              deletedAt: null
-            }, data));
-          }
-        }, existing ? 'chore(arkive): update note' : 'feat(arkive): add note');
-        closeAllModals();
-        renderNotesTab();
-        toast('笔记已保存并同步');
-      } catch (err) {
-        state.hasUnsavedDraft = true;
-        errEl.textContent = err.message || '保存失败';
-        errEl.hidden = false;
-        saveBtn.disabled = false;
-        saveBtn.textContent = '保存';
-      }
-    });
-
-    renderFieldsEditor();
   }
 
   // --- TAB 4: 设置 (First-Time Setup + Sync + Device Migration + Security + Backup & History) ---

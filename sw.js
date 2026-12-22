@@ -1,4 +1,4 @@
-const CACHE_NAME = 'arkive-shell-v5';
+const CACHE_NAME = 'arkive-shell-v6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -12,7 +12,6 @@ const APP_SHELL = [
   './js/github.js',
   './js/store.js',
   './js/qr.js',
-  './js/markdown.js',
   './js/app.js'
 ];
 
