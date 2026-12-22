@@ -1508,7 +1508,7 @@
       '<div class="page-header">' +
         '<div>' +
           '<h1>笔记</h1>' +
-          '<p class="page-sub">极简加密笔记 · 第一行自动作为标题 · 点击卡片直接编辑</p>' +
+          '<p class="page-sub">极简加密笔记 · 第一行自动作为标题 · 点击卡片查看与复制</p>' +
         '</div>' +
         '<div class="header-actions">' +
           '<button id="btn-note-add" class="btn btn-primary">+ 新建笔记</button>' +
@@ -1533,10 +1533,7 @@
           '<div class="note-card-simple" data-open-note="' + esc(n.id) + '">' +
             '<div class="note-card-simple-head">' +
               '<div class="note-card-simple-title">' + (n.pinned ? '<span class="pin-mark">★</span>' : '') + esc(parts.title) + '</div>' +
-              '<div class="row-gap">' +
-                '<button class="icon-btn" data-copy-note="' + esc(n.id) + '" title="复制全文">复</button>' +
-                '<button class="icon-btn" data-note-pin="' + esc(n.id) + '" title="' + (n.pinned ? '取消置顶' : '置顶') + '">' + (n.pinned ? '★' : '☆') + '</button>' +
-              '</div>' +
+              '<button class="icon-btn" data-note-pin="' + esc(n.id) + '" title="' + (n.pinned ? '取消置顶' : '置顶') + '">' + (n.pinned ? '★' : '☆') + '</button>' +
             '</div>' +
             (parts.preview ? '<div class="note-preview">' + renderPlainWithLinks(parts.preview) + '</div>' : '') +
             '<div class="note-foot muted-text">' + esc(formatTime(n.updatedAt)) + '</div>' +
@@ -1557,20 +1554,12 @@
       });
     }
 
-    $('btn-note-add').addEventListener('click', function () { openNoteEditor(null); });
+    $('btn-note-add').addEventListener('click', function () { openNoteSheet(null, 'edit'); });
 
     stage.querySelectorAll('[data-open-note]').forEach(function (card) {
       card.addEventListener('click', function (e) {
         if (e.target.closest('a, button')) return;
-        openNoteEditor(card.getAttribute('data-open-note'));
-      });
-    });
-
-    stage.querySelectorAll('[data-copy-note]').forEach(function (btn) {
-      btn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        const n = all.find(function (x) { return x.id === btn.getAttribute('data-copy-note'); });
-        if (n) copyText(getNoteFullText(n), true);
+        openNoteSheet(card.getAttribute('data-open-note'), 'view');
       });
     });
 
@@ -1595,155 +1584,202 @@
     });
   }
 
-  function openNoteEditor(id) {
-    const existing = id ? state.vault.notes.find(function (x) { return x.id === id; }) : null;
-    const initialText = existing ? getNoteFullText(existing) : '';
+  function openNoteSheet(id, initialMode) {
+    let currentId = id || null;
+    let mode = currentId ? (initialMode || 'view') : 'edit';
 
-    const host = openModal(
-      '<div class="note-editor-sheet">' +
-        '<div class="note-editor-bar">' +
-          '<button type="button" id="nt-back" class="btn btn-ghost btn-sm">← 返回</button>' +
-          '<div class="row-gap">' +
-            (existing ? '<button type="button" id="nt-copy" class="btn btn-ghost btn-sm">复制</button>' : '') +
-            (existing ? '<button type="button" id="nt-delete" class="btn btn-danger btn-sm">删除</button>' : '') +
-            '<button type="button" id="nt-submit" class="btn btn-primary btn-sm">保存</button>' +
-          '</div>' +
-        '</div>' +
-        '<textarea id="nt-content" class="note-canvas-input" placeholder="第一行将自动作为标题&#10;&#10;在这里自由记录账号、项目链接、备忘或任意私密信息…">' + esc(initialText) + '</textarea>' +
-        '<div id="nt-err" class="error-banner note-editor-err" hidden></div>' +
-        '<div class="note-editor-foot">' +
-          '<span id="nt-foot-title" class="note-editor-foot-title"></span>' +
-          '<span id="nt-foot-count"></span>' +
-        '</div>' +
-      '</div>'
-    );
-
-    const ta = host.querySelector('#nt-content');
-    const errEl = host.querySelector('#nt-err');
-    const saveBtn = host.querySelector('#nt-submit');
-    const footTitle = host.querySelector('#nt-foot-title');
-    const footCount = host.querySelector('#nt-foot-count');
-
-    function updateFooterMeta() {
-      const info = extractNoteTitleAndBody(ta.value, '无标题笔记');
-      footTitle.textContent = '标题：' + info.title;
-      footCount.textContent = ta.value.length + ' 字 · Ctrl+S 保存';
+    function getCurrentNote() {
+      return currentId ? state.vault.notes.find(function (x) { return x.id === currentId; }) : null;
     }
 
-    updateFooterMeta();
-    setTimeout(function () {
-      ta.focus();
-      if (!existing) ta.setSelectionRange(0, 0);
-    }, 30);
+    function renderSheet() {
+      const existing = getCurrentNote();
+      const fullText = existing ? getNoteFullText(existing) : '';
 
-    ta.addEventListener('input', function () {
-      state.hasUnsavedDraft = ta.value !== initialText;
-      updateFooterMeta();
-    });
+      if (mode === 'view' && existing) {
+        const parts = extractNoteTitleAndBody(fullText, existing.title);
+        const host = openModal(
+          '<div class="note-editor-sheet">' +
+            '<div class="note-editor-bar">' +
+              '<button type="button" id="nt-back" class="btn btn-ghost btn-sm">← 返回</button>' +
+              '<div class="row-gap">' +
+                '<button type="button" id="nt-copy" class="btn btn-ghost btn-sm">复制</button>' +
+                '<button type="button" id="nt-delete" class="btn btn-danger btn-sm">删除</button>' +
+                '<button type="button" id="nt-enter-edit" class="btn btn-primary btn-sm">编辑</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="note-view-canvas">' +
+              '<div class="note-view-title">' + esc(parts.title) + '</div>' +
+              (parts.preview ? '<div class="note-view-body">' + renderPlainWithLinks(parts.preview) + '</div>' : '') +
+            '</div>' +
+            '<div id="nt-err" class="error-banner note-editor-err" hidden></div>' +
+            '<div class="note-editor-foot">' +
+              '<span>更新于 ' + esc(formatTime(existing.updatedAt)) + '</span>' +
+              '<span>' + fullText.length + ' 字 · 可直接选中复制</span>' +
+            '</div>' +
+          '</div>'
+        );
 
-    async function handleSave() {
-      const content = ta.value;
-      if (!content.trim()) {
-        errEl.textContent = '请输入笔记内容后再保存';
-        errEl.hidden = false;
-        ta.focus();
+        const errEl = host.querySelector('#nt-err');
+        host.querySelector('#nt-back').addEventListener('click', closeAllModals);
+        host.querySelector('#nt-copy').addEventListener('click', function () {
+          copyText(fullText, true);
+        });
+        host.querySelector('#nt-enter-edit').addEventListener('click', function () {
+          mode = 'edit';
+          renderSheet();
+        });
+        host.querySelector('#nt-delete').addEventListener('click', async function () {
+          if (!confirm('确认删除笔记「' + parts.title + '」？')) return;
+          const delBtn = host.querySelector('#nt-delete');
+          errEl.hidden = true;
+          delBtn.disabled = true;
+          delBtn.textContent = '删除中…';
+          try {
+            await commitVaultChange(function (draft) {
+              const target = draft.notes.find(function (x) { return x.id === currentId; });
+              if (!target) return false;
+              const now = new Date().toISOString();
+              target.deletedAt = now;
+              target.updatedAt = now;
+            }, 'chore(arkive): delete note');
+            closeAllModals();
+            renderNotesTab();
+            toast('已删除笔记并同步');
+          } catch (err) {
+            errEl.textContent = err.message || '删除失败';
+            errEl.hidden = false;
+            delBtn.disabled = false;
+            delBtn.textContent = '删除';
+          }
+        });
         return;
       }
-      errEl.hidden = true;
-      saveBtn.disabled = true;
-      saveBtn.textContent = '保存中…';
-      const now = new Date().toISOString();
-      const derivedTitle = extractNoteTitleAndBody(content, '无标题笔记').title;
 
-      try {
-        await commitVaultChange(function (draft) {
-          if (existing) {
-            const target = draft.notes.find(function (x) { return x.id === id; });
-            if (!target) return false;
-            target.title = derivedTitle;
-            target.content = content;
-            target.fields = [];
-            target.tags = [];
-            target.updatedAt = now;
-          } else {
-            draft.notes.push({
-              id: storeMod.uuid(),
-              title: derivedTitle,
-              content: content,
-              fields: [],
-              tags: [],
-              pinned: false,
-              createdAt: now,
-              updatedAt: now,
-              deletedAt: null
-            });
-          }
-        }, existing ? 'chore(arkive): update note' : 'feat(arkive): add note');
-        closeAllModals();
-        renderNotesTab();
-        toast('笔记已保存并同步');
-      } catch (err) {
-        state.hasUnsavedDraft = true;
-        errEl.textContent = err.message || '保存失败';
-        errEl.hidden = false;
-        saveBtn.disabled = false;
-        saveBtn.textContent = '保存';
+      // --- Edit Mode ---
+      const host = openModal(
+        '<div class="note-editor-sheet">' +
+          '<div class="note-editor-bar">' +
+            '<button type="button" id="nt-back" class="btn btn-ghost btn-sm">' + (existing ? '← 取消' : '← 返回') + '</button>' +
+            '<div class="row-gap">' +
+              '<button type="button" id="nt-submit" class="btn btn-primary btn-sm">保存</button>' +
+            '</div>' +
+          '</div>' +
+          '<textarea id="nt-content" class="note-canvas-input" placeholder="第一行将自动作为标题&#10;&#10;在这里自由记录账号、项目链接、备忘或任意私密信息…">' + esc(fullText) + '</textarea>' +
+          '<div id="nt-err" class="error-banner note-editor-err" hidden></div>' +
+          '<div class="note-editor-foot">' +
+            '<span id="nt-foot-title" class="note-editor-foot-title"></span>' +
+            '<span id="nt-foot-count"></span>' +
+          '</div>' +
+        '</div>'
+      );
+
+      const ta = host.querySelector('#nt-content');
+      const errEl = host.querySelector('#nt-err');
+      const saveBtn = host.querySelector('#nt-submit');
+      const footTitle = host.querySelector('#nt-foot-title');
+      const footCount = host.querySelector('#nt-foot-count');
+
+      function updateFooterMeta() {
+        const info = extractNoteTitleAndBody(ta.value, '无标题笔记');
+        footTitle.textContent = '标题：' + info.title;
+        footCount.textContent = ta.value.length + ' 字 · Ctrl+S 保存';
       }
-    }
 
-    saveBtn.addEventListener('click', handleSave);
+      updateFooterMeta();
+      setTimeout(function () {
+        ta.focus();
+        if (!existing) ta.setSelectionRange(0, 0);
+      }, 30);
 
-    host.querySelector('#nt-back').addEventListener('click', function () {
-      if (state.hasUnsavedDraft && !confirm('当前笔记有未保存的改动，确认放弃并返回？')) return;
-      closeAllModals();
-    });
-
-    ta.addEventListener('keydown', function (e) {
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const s = ta.selectionStart;
-        const end = ta.selectionEnd;
-        ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
-        ta.setSelectionRange(s + 2, s + 2);
-        state.hasUnsavedDraft = ta.value !== initialText;
+      ta.addEventListener('input', function () {
+        state.hasUnsavedDraft = ta.value !== fullText;
         updateFooterMeta();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSave();
-      }
-    });
-
-    if (existing) {
-      host.querySelector('#nt-copy').addEventListener('click', function () {
-        copyText(ta.value, true);
       });
 
-      host.querySelector('#nt-delete').addEventListener('click', async function () {
-        const titleLabel = extractNoteTitleAndBody(ta.value, existing.title).title;
-        if (!confirm('确认删除笔记「' + titleLabel + '」？')) return;
-        const delBtn = host.querySelector('#nt-delete');
+      async function handleSave() {
+        const content = ta.value;
+        if (!content.trim()) {
+          errEl.textContent = '请输入笔记内容后再保存';
+          errEl.hidden = false;
+          ta.focus();
+          return;
+        }
         errEl.hidden = true;
-        delBtn.disabled = true;
-        delBtn.textContent = '删除中…';
+        saveBtn.disabled = true;
+        saveBtn.textContent = '保存中…';
+        const now = new Date().toISOString();
+        const derivedTitle = extractNoteTitleAndBody(content, '无标题笔记').title;
+        const newId = existing ? currentId : storeMod.uuid();
+
         try {
           await commitVaultChange(function (draft) {
-            const target = draft.notes.find(function (x) { return x.id === id; });
-            if (!target) return false;
-            const now = new Date().toISOString();
-            target.deletedAt = now;
-            target.updatedAt = now;
-          }, 'chore(arkive): delete note');
-          closeAllModals();
+            if (existing) {
+              const target = draft.notes.find(function (x) { return x.id === currentId; });
+              if (!target) return false;
+              target.title = derivedTitle;
+              target.content = content;
+              target.fields = [];
+              target.tags = [];
+              target.updatedAt = now;
+            } else {
+              draft.notes.push({
+                id: newId,
+                title: derivedTitle,
+                content: content,
+                fields: [],
+                tags: [],
+                pinned: false,
+                createdAt: now,
+                updatedAt: now,
+                deletedAt: null
+              });
+            }
+          }, existing ? 'chore(arkive): update note' : 'feat(arkive): add note');
+          currentId = newId;
+          mode = 'view';
           renderNotesTab();
-          toast('已删除笔记并同步');
+          renderSheet();
+          toast('笔记已保存并同步');
         } catch (err) {
-          errEl.textContent = err.message || '删除失败';
+          state.hasUnsavedDraft = true;
+          errEl.textContent = err.message || '保存失败';
           errEl.hidden = false;
-          delBtn.disabled = false;
-          delBtn.textContent = '删除';
+          saveBtn.disabled = false;
+          saveBtn.textContent = '保存';
+        }
+      }
+
+      saveBtn.addEventListener('click', handleSave);
+
+      host.querySelector('#nt-back').addEventListener('click', function () {
+        if (state.hasUnsavedDraft && !confirm('当前笔记有未保存的改动，确认放弃？')) return;
+        state.hasUnsavedDraft = false;
+        if (existing) {
+          mode = 'view';
+          renderSheet();
+        } else {
+          closeAllModals();
+        }
+      });
+
+      ta.addEventListener('keydown', function (e) {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const s = ta.selectionStart;
+          const end = ta.selectionEnd;
+          ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
+          ta.setSelectionRange(s + 2, s + 2);
+          state.hasUnsavedDraft = ta.value !== fullText;
+          updateFooterMeta();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          handleSave();
         }
       });
     }
+
+    renderSheet();
   }
 
   // --- TAB 4: 设置 (First-Time Setup + Sync + Device Migration + Security + Backup & History) ---

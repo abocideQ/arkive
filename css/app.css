@@ -917,6 +917,39 @@ textarea {
   color: var(--text-muted);
 }
 
+.note-view-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 26px;
+  background: var(--bg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.note-view-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.4;
+  margin-bottom: 16px;
+  word-break: break-word;
+}
+
+.note-view-body {
+  font-size: 15.5px;
+  line-height: 1.85;
+  color: #e5e5e5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.note-view-body a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .note-editor-err {
   margin: 0 16px 8px;
 }
