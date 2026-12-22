@@ -3,6 +3,8 @@
 
   const API_BASE = 'https://api.github.com';
   const FILE_PATH = 'bookmarks.json';
+  const SETUP_PREFIX = 'ARKIVE1:';
+  const DEFAULT_ITERATIONS = 600000;
 
   function utf8ToBytes(str) {
     return new TextEncoder().encode(String(str));
@@ -26,14 +28,65 @@
   }
 
   function base64ToBytes(b64) {
-    const cleaned = String(b64 || '').replace(/\s+/g, '');
+    const cleaned = String(b64 || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+    const pad = cleaned.length % 4 === 0 ? '' : '='.repeat(4 - (cleaned.length % 4));
+    const normalized = cleaned + pad;
     if (typeof Buffer !== 'undefined' && typeof atob === 'undefined') {
-      return new Uint8Array(Buffer.from(cleaned, 'base64'));
+      return new Uint8Array(Buffer.from(normalized, 'base64'));
     }
-    const bin = atob(cleaned);
+    const bin = atob(normalized);
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
+  }
+
+  async function decodeSetupCode(code, password) {
+    const trimmed = String(code || '').trim();
+    if (!trimmed.startsWith(SETUP_PREFIX)) {
+      throw new Error('INVALID_SETUP_CODE');
+    }
+    if (typeof password !== 'string' || !password) {
+      throw new Error('EMPTY_PASSWORD');
+    }
+    let compact;
+    try {
+      compact = JSON.parse(bytesToUtf8(base64ToBytes(trimmed.slice(SETUP_PREFIX.length))));
+    } catch (_err) {
+      throw new Error('INVALID_SETUP_CODE');
+    }
+    if (!compact || !compact.s || !compact.n || !compact.c) {
+      throw new Error('INVALID_SETUP_CODE');
+    }
+    const subtle = (root.crypto || globalThis.crypto).subtle;
+    const baseKey = await subtle.importKey(
+      'raw',
+      utf8ToBytes(password),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveKey']
+    );
+    const aesKey = await subtle.deriveKey(
+      {
+        name: 'PBKDF2',
+        salt: base64ToBytes(compact.s),
+        iterations: Number(compact.i) || DEFAULT_ITERATIONS,
+        hash: 'SHA-256'
+      },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    try {
+      const plainBuf = await subtle.decrypt(
+        { name: 'AES-GCM', iv: base64ToBytes(compact.n) },
+        aesKey,
+        base64ToBytes(compact.c)
+      );
+      return JSON.parse(bytesToUtf8(new Uint8Array(plainBuf)));
+    } catch (_err) {
+      throw new Error('INVALID_PASSWORD_OR_CORRUPT');
+    }
   }
 
   function extractBarNodes(bookmarkBarNode) {
@@ -198,6 +251,7 @@
 
   const api = {
     FILE_PATH: FILE_PATH,
+    decodeSetupCode: decodeSetupCode,
     extractBarNodes: extractBarNodes,
     canonicalizeBar: canonicalizeBar,
     treesEqual: treesEqual,

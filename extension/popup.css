@@ -135,6 +135,76 @@ body {
   border-top: 1px solid #262626;
 }
 
+.quick-import {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: #0a0a0a;
+  border: 1px solid #262626;
+  border-radius: 8px;
+}
+
+.qi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qi-hint {
+  font-size: 11px;
+  color: #737373;
+  line-height: 1.4;
+}
+
+.qi-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #d4d4d4;
+}
+
+.qi-row {
+  display: flex;
+  gap: 6px;
+}
+
+.qi-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.file-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1px solid #262626;
+  border-radius: 5px;
+  font-size: 11px;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.file-btn:hover {
+  border-color: #ffffff;
+}
+
+textarea {
+  width: 100%;
+  padding: 6px 8px;
+  background: #000000;
+  color: #ffffff;
+  border: 1px solid #262626;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  resize: vertical;
+  outline: none;
+}
+
+textarea:focus {
+  border-color: #ffffff;
+}
+
 .form-title {
   font-size: 12px;
   font-weight: 600;
