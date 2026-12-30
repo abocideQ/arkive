@@ -366,10 +366,94 @@
   function createEmptyBookmarksDoc() {
     return {
       format: 'arkive-bookmarks',
-      version: 1,
+      version: 2,
       updatedAt: '',
-      updatedBy: 'web',
-      bar: []
+      snapshots: []
+    };
+  }
+
+  function countTreeBookmarks(nodes) {
+    let bookmarks = 0;
+    let folders = 0;
+    const arr = Array.isArray(nodes) ? nodes : [];
+    for (let i = 0; i < arr.length; i++) {
+      const n = arr[i];
+      if (!n || typeof n !== 'object') continue;
+      if (typeof n.url === 'string' && n.url.trim()) {
+        bookmarks++;
+      } else if (Array.isArray(n.children)) {
+        folders++;
+        const sub = countTreeBookmarks(n.children);
+        bookmarks += sub.bookmarks;
+        folders += sub.folders;
+      }
+    }
+    return { bookmarks: bookmarks, folders: folders };
+  }
+
+  function filterBookmarkTree(nodes, query) {
+    const q = String(query || '').trim().toLowerCase();
+    const arr = Array.isArray(nodes) ? nodes : [];
+    if (!q) return arr;
+    const out = [];
+    for (let i = 0; i < arr.length; i++) {
+      const n = arr[i];
+      if (!n || typeof n !== 'object') continue;
+      if (typeof n.url === 'string' && n.url.trim()) {
+        if ((n.title || '').toLowerCase().includes(q) || n.url.toLowerCase().includes(q)) {
+          out.push(n);
+        }
+      } else if (Array.isArray(n.children)) {
+        const titleMatch = (n.title || '').toLowerCase().includes(q);
+        const filteredChildren = titleMatch ? n.children : filterBookmarkTree(n.children, q);
+        if (filteredChildren.length > 0) {
+          out.push({ title: n.title, children: filteredChildren });
+        }
+      }
+    }
+    return out;
+  }
+
+  function normalizeBookmarksDoc(raw) {
+    if (!raw || typeof raw !== 'object') return createEmptyBookmarksDoc();
+    let snapshots = [];
+    if (Array.isArray(raw.snapshots)) {
+      snapshots = raw.snapshots
+        .filter(function (s) { return s && typeof s === 'object'; })
+        .map(function (s) {
+          const tree = canonicalizeBookmarkTree(s.tree);
+          const counts = countTreeBookmarks(tree);
+          return {
+            id: s.id || uuid(),
+            createdAt: s.createdAt || raw.updatedAt || '',
+            browser: String(s.browser || '浏览器书签').trim(),
+            label: String(s.label || '').trim(),
+            totalCount: counts.bookmarks,
+            folderCount: counts.folders,
+            tree: tree
+          };
+        });
+    } else if (Array.isArray(raw.bar)) {
+      // Seamless v1 -> v2 migration
+      const tree = canonicalizeBookmarkTree(raw.bar);
+      const counts = countTreeBookmarks(tree);
+      if (counts.bookmarks > 0 || counts.folders > 0) {
+        snapshots.push({
+          id: 'legacy-bar',
+          createdAt: raw.updatedAt || '',
+          browser: '历史导入书签',
+          label: '',
+          totalCount: counts.bookmarks,
+          folderCount: counts.folders,
+          tree: tree
+        });
+      }
+    }
+    return {
+      format: 'arkive-bookmarks',
+      version: 2,
+      updatedAt: raw.updatedAt || '',
+      snapshots: snapshots
     };
   }
 
@@ -518,14 +602,7 @@
     try {
       const raw = st.getItem(KEYS.BOOKMARKS_CACHE);
       if (!raw) return createEmptyBookmarksDoc();
-      const parsed = JSON.parse(raw);
-      return {
-        format: 'arkive-bookmarks',
-        version: 1,
-        updatedAt: parsed.updatedAt || '',
-        updatedBy: parsed.updatedBy || 'web',
-        bar: canonicalizeBookmarkTree(parsed.bar)
-      };
+      return normalizeBookmarksDoc(JSON.parse(raw));
     } catch (_e) {
       return createEmptyBookmarksDoc();
     }
@@ -534,13 +611,8 @@
   function saveBookmarksCache(doc) {
     const st = getStorage();
     if (!st) return;
-    const clean = {
-      format: 'arkive-bookmarks',
-      version: 1,
-      updatedAt: (doc && doc.updatedAt) || new Date().toISOString(),
-      updatedBy: (doc && doc.updatedBy) || 'web',
-      bar: canonicalizeBookmarkTree(doc && doc.bar)
-    };
+    const clean = normalizeBookmarksDoc(doc);
+    if (!clean.updatedAt) clean.updatedAt = new Date().toISOString();
     st.setItem(KEYS.BOOKMARKS_CACHE, JSON.stringify(clean));
   }
 
@@ -583,6 +655,9 @@
     uuid: uuid,
     createEmptyVault: createEmptyVault,
     createEmptyBookmarksDoc: createEmptyBookmarksDoc,
+    countTreeBookmarks: countTreeBookmarks,
+    filterBookmarkTree: filterBookmarkTree,
+    normalizeBookmarksDoc: normalizeBookmarksDoc,
     normalizeVault: normalizeVault,
     mergeVaults: mergeVaults,
     dedupeTotps: dedupeTotps,

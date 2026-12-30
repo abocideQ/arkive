@@ -25,6 +25,7 @@
     syncing: false,
     search: { totp: '', bookmarks: '', notes: '' },
     filter: { bookmarkFolder: 'ALL', noteTag: 'ALL' },
+    expandedSnapshots: new Set(),
     revealedFields: new Set(),
     pendingAction: null,
     totpTickTimer: null,
@@ -205,16 +206,10 @@
       storeMod.saveTotpCache(state.vault.totps);
       state.totpCache = storeMod.loadTotpCache();
 
-      // Also sync shared bookmarks.json (compatible with desktop browser extension)
+      // Also sync bookmarks.json (v2 snapshot cards with automatic v1 migration)
       const bmRes = await githubMod.fetchJsonFile(state.config, state.pat, 'bookmarks.json');
       if (bmRes.exists && bmRes.data) {
-        state.bookmarksDoc = {
-          format: 'arkive-bookmarks',
-          version: 1,
-          updatedAt: bmRes.data.updatedAt || '',
-          updatedBy: bmRes.data.updatedBy || 'extension',
-          bar: storeMod.canonicalizeBookmarkTree(bmRes.data.bar)
-        };
+        state.bookmarksDoc = storeMod.normalizeBookmarksDoc(bmRes.data);
         state.bookmarksSha = bmRes.sha;
         storeMod.saveBookmarksCache(state.bookmarksDoc);
         storeMod.saveBookmarksSha(state.bookmarksSha);
@@ -224,23 +219,32 @@
         legacy.forEach(function (b) {
           storeMod.addBookmarkToTree(bar, { title: b.title, url: b.url, folder: b.folder || '书签栏' });
         });
+        const now = new Date().toISOString();
+        const counts = storeMod.countTreeBookmarks(bar);
         state.bookmarksDoc = {
           format: 'arkive-bookmarks',
-          version: 1,
-          updatedAt: new Date().toISOString(),
-          updatedBy: 'web',
-          bar: bar
+          version: 2,
+          updatedAt: now,
+          snapshots: counts.bookmarks > 0 ? [{
+            id: storeMod.uuid(),
+            createdAt: now,
+            browser: '历史导入书签',
+            label: '',
+            totalCount: counts.bookmarks,
+            folderCount: counts.folders,
+            tree: bar
+          }] : []
         };
         state.bookmarksSha = null;
         storeMod.saveBookmarksCache(state.bookmarksDoc);
-        if (bar.length > 0) {
+        if (state.bookmarksDoc.snapshots.length > 0) {
           const putBm = await githubMod.putJsonFile(
             state.config,
             state.pat,
             'bookmarks.json',
             state.bookmarksDoc,
             null,
-            'feat(arkive): initialize shared bookmarks.json'
+            'feat(arkive): initialize bookmarks snapshots'
           );
           state.bookmarksSha = putBm.sha;
           storeMod.saveBookmarksSha(state.bookmarksSha);
@@ -262,16 +266,14 @@
     if (!state.unlocked || !state.synced || !state.config || !state.pat) {
       throw new Error('请先点击左侧栏「同步」完成解锁与云端同步后再修改');
     }
-    const draftDoc = JSON.parse(JSON.stringify(state.bookmarksDoc || storeMod.createEmptyBookmarksDoc()));
-    if (!Array.isArray(draftDoc.bar)) draftDoc.bar = [];
-    const result = mutatorFn(draftDoc.bar);
+    const draftDoc = storeMod.normalizeBookmarksDoc(JSON.parse(JSON.stringify(state.bookmarksDoc || storeMod.createEmptyBookmarksDoc())));
+    const result = mutatorFn(draftDoc.snapshots);
     if (result === false) return { changed: false };
 
     draftDoc.format = 'arkive-bookmarks';
-    draftDoc.version = 1;
+    draftDoc.version = 2;
     draftDoc.updatedAt = new Date().toISOString();
-    draftDoc.updatedBy = 'web';
-    draftDoc.bar = storeMod.canonicalizeBookmarkTree(draftDoc.bar);
+    const cleanDoc = storeMod.normalizeBookmarksDoc(draftDoc);
 
     updateSyncIndicator('正在上传书签…', true);
     try {
@@ -279,11 +281,11 @@
         state.config,
         state.pat,
         'bookmarks.json',
-        draftDoc,
+        cleanDoc,
         state.bookmarksSha,
-        commitMessage || 'chore(arkive): update bookmarks'
+        commitMessage || 'chore(arkive): update bookmarks snapshots'
       );
-      state.bookmarksDoc = draftDoc;
+      state.bookmarksDoc = cleanDoc;
       state.bookmarksSha = putRes.sha;
       storeMod.saveBookmarksCache(state.bookmarksDoc);
       storeMod.saveBookmarksSha(state.bookmarksSha);
@@ -1184,80 +1186,143 @@
     rebuildQr();
   }
 
-  // --- TAB 2: 书签 (Password-Free View, Shared bookmarks.json with Desktop Extension) ---
+  // --- TAB 2: 书签 (Password-Free Tree-Expandable Snapshot Cards) ---
+  function detectBrowserInfo() {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    let browser = '浏览器';
+    if (/Edg\//i.test(ua)) browser = 'Edge';
+    else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+    else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+    else if (/Chrome\//i.test(ua)) browser = 'Chrome';
+    else if (/Safari\//i.test(ua)) browser = 'Safari';
+
+    let os = '';
+    if (/Windows/i.test(ua)) os = 'Windows';
+    else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+    else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+    else if (/Android/i.test(ua)) os = 'Android';
+    else if (/Linux/i.test(ua)) os = 'Linux';
+
+    return os ? (browser + ' · ' + os) : browser;
+  }
+
+  function renderBookmarkTreeHtml(nodes, forceOpen) {
+    const arr = Array.isArray(nodes) ? nodes : [];
+    if (arr.length === 0) return '<div class="muted-text" style="font-size:12px;padding:6px 0">空文件夹</div>';
+    let html = '';
+    for (let i = 0; i < arr.length; i++) {
+      const n = arr[i];
+      if (!n) continue;
+      if (typeof n.url === 'string' && n.url.trim()) {
+        let hostLabel = n.url;
+        try { hostLabel = new URL(n.url).host; } catch (_e) {}
+        html +=
+          '<div class="bm-tree-item">' +
+            '<a class="bm-tree-link" href="' + esc(n.url) + '" target="_blank" rel="noopener noreferrer">' + esc(n.title || hostLabel) + '</a>' +
+            '<span class="bm-tree-host">' + esc(hostLabel) + '</span>' +
+            '<button type="button" class="icon-btn bm-copy-btn" data-bm-copy="' + esc(n.url) + '" title="复制链接">复</button>' +
+          '</div>';
+      } else if (Array.isArray(n.children)) {
+        const counts = storeMod.countTreeBookmarks(n.children);
+        html +=
+          '<details class="bm-tree-folder"' + (forceOpen ? ' open' : '') + '>' +
+            '<summary class="bm-tree-summary">' +
+              '<span class="bm-folder-arrow">▸</span>' +
+              '<span class="bm-folder-name">' + esc(n.title || '文件夹') + '</span>' +
+              '<span class="bm-folder-count">' + counts.bookmarks + '</span>' +
+            '</summary>' +
+            '<div class="bm-tree-children">' +
+              renderBookmarkTreeHtml(n.children, forceOpen) +
+            '</div>' +
+          '</details>';
+      }
+    }
+    return html;
+  }
+
   function renderBookmarksTab() {
     const stage = $('main-stage');
-    const bar = (state.bookmarksDoc && Array.isArray(state.bookmarksDoc.bar)) ? state.bookmarksDoc.bar : [];
-    const all = storeMod.flattenBookmarkTree(bar);
-    const folders = Array.from(new Set(all.map(function (b) { return b.folder || '书签栏'; })));
-
-    if (state.filter.bookmarkFolder !== 'ALL' && folders.indexOf(state.filter.bookmarkFolder) === -1) {
-      state.filter.bookmarkFolder = 'ALL';
-    }
-
-    const q = state.search.bookmarks.trim().toLowerCase();
-    const list = all.filter(function (b) {
-      if (state.filter.bookmarkFolder !== 'ALL' && (b.folder || '书签栏') !== state.filter.bookmarkFolder) return false;
-      if (!q) return true;
-      return (b.title || '').toLowerCase().includes(q) ||
-        (b.url || '').toLowerCase().includes(q) ||
-        (b.folder || '').toLowerCase().includes(q);
+    const doc = storeMod.normalizeBookmarksDoc(state.bookmarksDoc);
+    const allSnapshots = (doc.snapshots || []).slice().sort(function (a, b) {
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
     });
 
-    let folderPills = '<button class="pill' + (state.filter.bookmarkFolder === 'ALL' ? ' active' : '') + '" data-bm-folder="ALL">全部 (' + all.length + ')</button>';
-    folders.forEach(function (f) {
-      folderPills += '<button class="pill' + (state.filter.bookmarkFolder === f ? ' active' : '') + '" data-bm-folder="' + esc(f) + '">' + esc(f) + '</button>';
+    const q = state.search.bookmarks.trim().toLowerCase();
+    const visibleSnapshots = [];
+    allSnapshots.forEach(function (snap) {
+      if (!q) {
+        visibleSnapshots.push({ snap: snap, tree: snap.tree, matchCount: snap.totalCount });
+        return;
+      }
+      const metaMatch = (snap.browser || '').toLowerCase().includes(q) ||
+        (snap.label || '').toLowerCase().includes(q) ||
+        formatTime(snap.createdAt).toLowerCase().includes(q);
+      if (metaMatch) {
+        visibleSnapshots.push({ snap: snap, tree: snap.tree, matchCount: snap.totalCount });
+        return;
+      }
+      const filteredTree = storeMod.filterBookmarkTree(snap.tree, q);
+      const cnt = storeMod.countTreeBookmarks(filteredTree).bookmarks;
+      if (cnt > 0) {
+        visibleSnapshots.push({ snap: snap, tree: filteredTree, matchCount: cnt });
+      }
     });
 
     let html =
       '<div class="page-header">' +
         '<div>' +
           '<h1>书签</h1>' +
-          '<p class="page-sub">免密浏览 · 与电脑端浏览器书签栏扩展共用 <code>bookmarks.json</code>' +
-            (state.bookmarksDoc && state.bookmarksDoc.updatedAt ? ' · 更新于 ' + esc(formatTime(state.bookmarksDoc.updatedAt)) : '') +
-          '</p>' +
+          '<p class="page-sub">免密浏览 · 每次导入生成独立快照卡片 · 点击卡片树状展开</p>' +
         '</div>' +
         '<div class="header-actions">' +
-          (all.length > 0 ? '<button id="btn-bm-clear-all" class="btn btn-danger">清空全部</button>' : '') +
-          '<button id="btn-bm-export-html" class="btn btn-ghost">导出 HTML</button>' +
-          '<button id="btn-bm-import-trigger" class="btn btn-ghost">导入 HTML</button>' +
+          '<button id="btn-bm-import-trigger" class="btn btn-primary">导入书签</button>' +
           '<input id="bm-import-html" type="file" accept=".html,.htm,text/html" hidden />' +
-          '<button id="btn-bm-add" class="btn btn-primary">+ 新增书签</button>' +
         '</div>' +
       '</div>' +
       '<div class="toolbar">' +
-        '<input id="bm-search" class="search-input" type="search" placeholder="搜索书签标题、网址或文件夹…" value="' + esc(state.search.bookmarks) + '" />' +
-      '</div>' +
-      (folders.length > 0 ? '<div class="pill-bar">' + folderPills + '</div>' : '');
+        '<input id="bm-search" class="search-input" type="search" placeholder="搜索所有书签卡片中的标题、网址、文件夹或备注…" value="' + esc(state.search.bookmarks) + '" />' +
+      '</div>';
 
-    if (list.length === 0) {
+    if (visibleSnapshots.length === 0) {
       html +=
-        '<div class="empty-state">' +
-          '<div class="empty-title">' + (all.length === 0 ? '暂无书签' : '没有匹配的书签') + '</div>' +
+        '<div class="empty-state" id="bm-drop-empty">' +
+          '<div class="empty-title">' + (allSnapshots.length === 0 ? '暂无书签快照' : '没有匹配的书签') + '</div>' +
           '<p class="muted-text">' +
-            (all.length === 0
-              ? '点左侧栏「同步」拉取电脑端扩展同步上来的书签栏，或手动新增 / 导入浏览器 HTML 书签。'
+            (allSnapshots.length === 0
+              ? '点击右上角「导入书签」（或直接将浏览器导出的 HTML 书签文件拖到这里），每次导入都会按日期与浏览器信息保存为一张可树状展开的卡片。'
               : '换个关键词试试。') +
           '</p>' +
         '</div>';
     } else {
-      html += '<div class="list-stack">';
-      list.forEach(function (b) {
-        let hostLabel = b.url;
-        try { hostLabel = new URL(b.url).host; } catch (_e) {}
+      html += '<div class="bm-snapshots">';
+      visibleSnapshots.forEach(function (entry) {
+        const snap = entry.snap;
+        const isExpanded = !!q || state.expandedSnapshots.has(snap.id);
+        const counts = storeMod.countTreeBookmarks(snap.tree);
         html +=
-          '<div class="item-card">' +
-            '<div class="item-card-main">' +
-              '<div class="item-title-row">' +
-                '<a class="item-link" href="' + esc(b.url) + '" target="_blank" rel="noopener noreferrer">' + esc(b.title || hostLabel) + '</a>' +
-                '<span class="tag-chip">' + esc(b.folder || '书签栏') + '</span>' +
+          '<div class="bm-snap-card" data-snap-id="' + esc(snap.id) + '">' +
+            '<div class="bm-snap-head" data-snap-toggle="' + esc(snap.id) + '">' +
+              '<span class="bm-snap-chevron">' + (isExpanded ? '▾' : '▸') + '</span>' +
+              '<div class="bm-snap-info">' +
+                '<div class="bm-snap-title-row">' +
+                  '<span class="bm-snap-date">' + esc(formatTime(snap.createdAt)) + '</span>' +
+                  '<span class="tag-chip">' + esc(snap.browser || '浏览器书签') + '</span>' +
+                  (snap.label ? '<span class="tag-chip bm-label-chip">' + esc(snap.label) + '</span>' : '') +
+                '</div>' +
+                '<div class="bm-snap-meta">' +
+                  (q ? ('匹配 ' + entry.matchCount + ' 条 · ') : '') +
+                  '共 ' + counts.bookmarks + ' 条书签 · ' + counts.folders + ' 个文件夹' +
+                '</div>' +
               '</div>' +
-              '<div class="item-url">' + esc(hostLabel) + ' · <span class="muted-text">' + esc(b.url) + '</span></div>' +
+              '<div class="bm-snap-actions">' +
+                '<button type="button" class="btn btn-ghost btn-sm" data-snap-export="' + esc(snap.id) + '" title="导出为浏览器 HTML 书签">导出</button>' +
+                '<button type="button" class="icon-btn" data-snap-rename="' + esc(snap.id) + '" title="修改备注">✎</button>' +
+                '<button type="button" class="icon-btn bm-del-btn" data-snap-delete="' + esc(snap.id) + '" title="删除此书签卡片">✕</button>' +
+              '</div>' +
             '</div>' +
-            '<div class="item-actions">' +
-              '<button class="btn btn-ghost btn-sm" data-bm-copy="' + esc(b.url) + '">复制链接</button>' +
-              '<button class="icon-btn" data-bm-edit-url="' + esc(b.url) + '" data-bm-edit-folder="' + esc(b.folder) + '" data-bm-edit-title="' + esc(b.title) + '" title="编辑">✎</button>' +
-            '</div>' +
+            (isExpanded
+              ? '<div class="bm-tree">' + renderBookmarkTreeHtml(entry.tree, !!q) + '</div>'
+              : '') +
           '</div>';
       });
       html += '</div>';
@@ -1275,53 +1340,18 @@
       });
     }
 
-    stage.querySelectorAll('[data-bm-folder]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        state.filter.bookmarkFolder = btn.getAttribute('data-bm-folder');
-        renderBookmarksTab();
-      });
-    });
-
-    $('btn-bm-export-html').addEventListener('click', function () {
-      if (all.length === 0) {
-        toast('当前没有可导出的书签');
-        return;
-      }
-      const htmlStr = storeMod.exportBookmarkTreeToNetscapeHtml(bar);
-      const blob = new Blob([htmlStr], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'arkive-bookmarks-' + new Date().toISOString().slice(0, 10) + '.html';
-      a.click();
-      URL.revokeObjectURL(url);
-      toast('已导出浏览器通用 HTML 书签文件');
-    });
-
-    $('btn-bm-add').addEventListener('click', function () {
-      requireUnlocked(function () { openBookmarkModal(null); });
-    });
-
-    const clearAllBtn = $('btn-bm-clear-all');
-    if (clearAllBtn) {
-      clearAllBtn.addEventListener('click', function () {
-        requireUnlocked(async function () {
-          if (!confirm('确认清空全部 ' + all.length + ' 条书签并同步到云端？')) return;
-          clearAllBtn.disabled = true;
-          clearAllBtn.textContent = '清空中…';
-          try {
-            await commitBookmarksChange(function (draftBar) {
-              draftBar.length = 0;
-            }, 'chore(arkive): clear all bookmarks');
-            state.filter.bookmarkFolder = 'ALL';
-            renderBookmarksTab();
-            toast('已清空全部书签并同步');
-          } catch (err) {
-            toast(err.message || '清空失败', 'error');
-            clearAllBtn.disabled = false;
-            clearAllBtn.textContent = '清空全部';
-          }
-        });
+    function handleHtmlFile(file) {
+      if (!file) return;
+      file.text().then(function (text) {
+        const importedTree = storeMod.parseNetscapeBookmarksToTree(text);
+        const counts = storeMod.countTreeBookmarks(importedTree);
+        if (counts.bookmarks === 0 && counts.folders === 0) {
+          toast('未在 HTML 文件中解析到有效书签', 'error');
+          return;
+        }
+        openImportBookmarkModal(importedTree, counts);
+      }).catch(function () {
+        toast('读取书签文件失败', 'error');
       });
     }
 
@@ -1329,189 +1359,205 @@
       requireUnlocked(function () { $('bm-import-html').click(); });
     });
 
-    $('bm-import-html').addEventListener('change', async function (e) {
+    $('bm-import-html').addEventListener('change', function (e) {
       const f = e.target.files && e.target.files[0];
       e.target.value = '';
-      if (!f) return;
-      const text = await f.text();
-      const importedTree = storeMod.parseNetscapeBookmarksToTree(text);
-      const importedCount = storeMod.flattenBookmarkTree(importedTree).length;
-      if (importedCount === 0) {
-        toast('未在 HTML 文件中解析到有效书签', 'error');
-        return;
-      }
-
-      if (all.length === 0) {
-        try {
-          await commitBookmarksChange(function (draftBar) {
-            draftBar.splice(0, draftBar.length);
-            importedTree.forEach(function (n) { draftBar.push(n); });
-          }, 'feat(arkive): import bookmark bar from HTML');
-          renderBookmarksTab();
-          toast('已整体导入 ' + importedCount + ' 条书签（保留完整文件夹层级）');
-        } catch (err) {
-          toast(err.message || '导入失败', 'error');
-        }
-        return;
-      }
-
-      const host = openModal(
-        '<div class="modal-card modal-sm">' +
-          '<div class="modal-header">' +
-            '<h2>导入浏览器书签</h2>' +
-            '<button class="icon-btn" data-close-modal>✕</button>' +
-          '</div>' +
-          '<div class="modal-body">' +
-            '<p class="muted-text">已从文件解析到 <strong>' + importedCount + '</strong> 条书签（完整保留多级文件夹层级与顺序）。当前库中已有 <strong>' + all.length + '</strong> 条书签，请选择导入方式：</p>' +
-            '<div id="bm-imp-err" class="error-banner" hidden></div>' +
-            '<div class="modal-footer between">' +
-              '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
-              '<div class="row-gap">' +
-                '<button type="button" id="bm-imp-merge" class="btn btn-ghost">追加合并</button>' +
-                '<button type="button" id="bm-imp-replace" class="btn btn-primary">整体覆盖（推荐）</button>' +
-              '</div>' +
-            '</div>' +
-          '</div>' +
-        '</div>'
-      );
-
-      const errEl = host.querySelector('#bm-imp-err');
-      const replaceBtn = host.querySelector('#bm-imp-replace');
-      const mergeBtn = host.querySelector('#bm-imp-merge');
-
-      async function runImport(mode) {
-        errEl.hidden = true;
-        replaceBtn.disabled = true;
-        mergeBtn.disabled = true;
-        const activeBtn = mode === 'replace' ? replaceBtn : mergeBtn;
-        const origLabel = activeBtn.textContent;
-        activeBtn.textContent = '上传中…';
-        try {
-          let finalCount = importedCount;
-          const res = await commitBookmarksChange(function (draftBar) {
-            if (mode === 'replace') {
-              draftBar.splice(0, draftBar.length);
-              importedTree.forEach(function (n) { draftBar.push(n); });
-              return importedCount;
-            }
-            finalCount = storeMod.mergeBookmarkTrees(draftBar, importedTree);
-            if (finalCount === 0) return false;
-            return finalCount;
-          }, mode === 'replace' ? 'feat(arkive): replace bookmark bar from HTML' : 'feat(arkive): merge bookmarks from HTML');
-          closeAllModals();
-          state.filter.bookmarkFolder = 'ALL';
-          renderBookmarksTab();
-          if (!res.changed) {
-            toast('文件中的所有书签均已存在');
-          } else {
-            toast(mode === 'replace'
-              ? '已整体覆盖导入 ' + importedCount + ' 条书签'
-              : '已追加合并 ' + finalCount + ' 条书签');
-          }
-        } catch (err) {
-          errEl.textContent = err.message || '导入失败';
-          errEl.hidden = false;
-          replaceBtn.disabled = false;
-          mergeBtn.disabled = false;
-          activeBtn.textContent = origLabel;
-        }
-      }
-
-      replaceBtn.addEventListener('click', function () { runImport('replace'); });
-      mergeBtn.addEventListener('click', function () { runImport('merge'); });
+      if (f) handleHtmlFile(f);
     });
 
-    stage.querySelectorAll('[data-bm-copy]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        copyText(btn.getAttribute('data-bm-copy'), false);
+    // Support drag-and-drop HTML bookmark file directly onto Bookmarks page
+    stage.ondragover = function (e) {
+      if (state.activeTab !== 'bookmarks') return;
+      e.preventDefault();
+    };
+    stage.ondrop = function (e) {
+      if (state.activeTab !== 'bookmarks') return;
+      e.preventDefault();
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (!f) return;
+      requireUnlocked(function () { handleHtmlFile(f); });
+    };
+
+    stage.querySelectorAll('[data-snap-toggle]').forEach(function (head) {
+      head.addEventListener('click', function (e) {
+        if (e.target.closest('button')) return;
+        const sid = head.getAttribute('data-snap-toggle');
+        if (state.expandedSnapshots.has(sid)) state.expandedSnapshots.delete(sid);
+        else state.expandedSnapshots.add(sid);
+        renderBookmarksTab();
       });
     });
 
-    stage.querySelectorAll('[data-bm-edit-url]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        const item = {
-          title: btn.getAttribute('data-bm-edit-title'),
-          url: btn.getAttribute('data-bm-edit-url'),
-          folder: btn.getAttribute('data-bm-edit-folder')
-        };
-        requireUnlocked(function () { openBookmarkModal(item); });
+    stage.querySelectorAll('[data-snap-export]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-snap-export');
+        const snap = allSnapshots.find(function (s) { return s.id === sid; });
+        if (!snap) return;
+        const htmlStr = storeMod.exportBookmarkTreeToNetscapeHtml(snap.tree);
+        const blob = new Blob([htmlStr], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const safeDate = (snap.createdAt || new Date().toISOString()).slice(0, 10);
+        a.download = 'arkive-bookmarks-' + safeDate + '.html';
+        a.click();
+        URL.revokeObjectURL(url);
+        toast('已导出该书签卡片为浏览器 HTML');
+      });
+    });
+
+    stage.querySelectorAll('[data-snap-rename]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-snap-rename');
+        requireUnlocked(function () { openRenameSnapshotModal(sid); });
+      });
+    });
+
+    stage.querySelectorAll('[data-snap-delete]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const sid = btn.getAttribute('data-snap-delete');
+        const snap = allSnapshots.find(function (s) { return s.id === sid; });
+        if (!snap) return;
+        requireUnlocked(async function () {
+          const titleText = formatTime(snap.createdAt) + ' · ' + (snap.label || snap.browser);
+          if (!confirm('确认删除书签卡片「' + titleText + '」（共 ' + snap.totalCount + ' 条）？')) return;
+          btn.disabled = true;
+          try {
+            await commitBookmarksChange(function (draftSnapshots) {
+              const idx = draftSnapshots.findIndex(function (x) { return x.id === sid; });
+              if (idx === -1) return false;
+              draftSnapshots.splice(idx, 1);
+            }, 'chore(arkive): delete bookmark snapshot');
+            state.expandedSnapshots.delete(sid);
+            renderBookmarksTab();
+            toast('已删除书签卡片并同步');
+          } catch (err) {
+            toast(err.message || '删除失败', 'error');
+            btn.disabled = false;
+          }
+        });
+      });
+    });
+
+    stage.querySelectorAll('[data-bm-copy]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        copyText(btn.getAttribute('data-bm-copy'), false);
       });
     });
   }
 
-  function openBookmarkModal(existing) {
+  function openImportBookmarkModal(importedTree, counts) {
+    const defaultBrowser = detectBrowserInfo();
     const host = openModal(
       '<div class="modal-card modal-sm">' +
         '<div class="modal-header">' +
-          '<h2>' + (existing ? '编辑书签' : '新增书签') + '</h2>' +
+          '<h2>保存为新书签卡片</h2>' +
           '<button class="icon-btn" data-close-modal>✕</button>' +
         '</div>' +
-        '<form id="bm-form" class="modal-body">' +
-          '<div class="field-group"><label>标题</label><input id="bm-title" type="text" value="' + esc(existing ? existing.title : '') + '" placeholder="例如 我的项目后台" required /></div>' +
-          '<div class="field-group"><label>网址 URL</label><input id="bm-url" type="url" value="' + esc(existing ? existing.url : '') + '" placeholder="https://..." required /></div>' +
-          '<div class="field-group"><label>文件夹路径（支持多级，例如 开发 / 工具；填「书签栏」放根目录）</label><input id="bm-folder" type="text" value="' + esc(existing ? existing.folder : '书签栏') + '" placeholder="书签栏" /></div>' +
-          '<div id="bm-err" class="error-banner" hidden></div>' +
-          '<div class="modal-footer between">' +
-            (existing ? '<button type="button" id="bm-delete" class="btn btn-danger">删除</button>' : '<span></span>') +
-            '<div class="row-gap">' +
-              '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
-              '<button type="submit" id="bm-submit" class="btn btn-primary">保存</button>' +
-            '</div>' +
+        '<form id="bm-snap-form" class="modal-body">' +
+          '<p class="muted-text">已解析 <strong>' + counts.bookmarks + '</strong> 条书签、<strong>' + counts.folders + '</strong> 个文件夹（完整保留多级树状结构）。每次导入会生成一张独立卡片。</p>' +
+          '<div class="field-group"><label>浏览器 / 设备信息（自动识别，可修改）</label><input id="bm-imp-browser" type="text" value="' + esc(defaultBrowser) + '" required /></div>' +
+          '<div class="field-group"><label>账号 / 备注标签（可选）</label><input id="bm-imp-label" type="text" placeholder="例如 abocide / 公司电脑 / 个人号" /></div>' +
+          '<div id="bm-imp-err" class="error-banner" hidden></div>' +
+          '<div class="modal-footer">' +
+            '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
+            '<button type="submit" id="bm-imp-submit" class="btn btn-primary">保存并上传</button>' +
           '</div>' +
         '</form>' +
       '</div>'
     );
 
-    const errEl = host.querySelector('#bm-err');
+    const errEl = host.querySelector('#bm-imp-err');
+    const saveBtn = host.querySelector('#bm-imp-submit');
     host.querySelectorAll('input').forEach(function (el) {
       el.addEventListener('input', function () { state.hasUnsavedDraft = true; });
     });
 
-    if (existing) {
-      host.querySelector('#bm-delete').addEventListener('click', async function () {
-        if (!confirm('确认删除书签「' + existing.title + '」？')) return;
-        const delBtn = host.querySelector('#bm-delete');
-        errEl.hidden = true;
-        delBtn.disabled = true;
-        delBtn.textContent = '删除中…';
-        try {
-          await commitBookmarksChange(function (draftBar) {
-            storeMod.removeBookmarkFromTree(draftBar, existing.url, existing.folder);
-          }, 'chore(arkive): delete bookmark');
-          closeAllModals();
-          renderBookmarksTab();
-          toast('已删除书签并同步');
-        } catch (err) {
-          errEl.textContent = err.message || '删除失败';
-          errEl.hidden = false;
-          delBtn.disabled = false;
-          delBtn.textContent = '删除';
-        }
-      });
-    }
-
-    host.querySelector('#bm-form').addEventListener('submit', async function (e) {
+    host.querySelector('#bm-snap-form').addEventListener('submit', async function (e) {
       e.preventDefault();
-      const saveBtn = host.querySelector('#bm-submit');
       errEl.hidden = true;
       saveBtn.disabled = true;
       saveBtn.textContent = '上传中…';
-      const nextEntry = {
-        title: host.querySelector('#bm-title').value.trim(),
-        url: host.querySelector('#bm-url').value.trim(),
-        folder: host.querySelector('#bm-folder').value.trim() || '书签栏'
-      };
+      const now = new Date().toISOString();
+      const newId = storeMod.uuid();
+      const browserVal = host.querySelector('#bm-imp-browser').value.trim() || defaultBrowser;
+      const labelVal = host.querySelector('#bm-imp-label').value.trim();
       try {
-        await commitBookmarksChange(function (draftBar) {
-          if (existing) {
-            storeMod.updateBookmarkInTree(draftBar, existing.url, existing.folder, nextEntry);
-          } else {
-            storeMod.addBookmarkToTree(draftBar, nextEntry);
-          }
-        }, existing ? 'chore(arkive): update bookmark' : 'feat(arkive): add bookmark');
+        await commitBookmarksChange(function (draftSnapshots) {
+          draftSnapshots.unshift({
+            id: newId,
+            createdAt: now,
+            browser: browserVal,
+            label: labelVal,
+            totalCount: counts.bookmarks,
+            folderCount: counts.folders,
+            tree: importedTree
+          });
+        }, 'feat(arkive): add bookmark snapshot (' + browserVal + ')');
+        state.expandedSnapshots.add(newId);
         closeAllModals();
         renderBookmarksTab();
-        toast('书签已保存并同步');
+        toast('已保存为新书签卡片并同步');
+      } catch (err) {
+        state.hasUnsavedDraft = true;
+        errEl.textContent = err.message || '保存失败';
+        errEl.hidden = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存并上传';
+      }
+    });
+  }
+
+  function openRenameSnapshotModal(sid) {
+    const doc = storeMod.normalizeBookmarksDoc(state.bookmarksDoc);
+    const snap = (doc.snapshots || []).find(function (s) { return s.id === sid; });
+    if (!snap) return;
+
+    const host = openModal(
+      '<div class="modal-card modal-sm">' +
+        '<div class="modal-header">' +
+          '<h2>编辑书签卡片信息</h2>' +
+          '<button class="icon-btn" data-close-modal>✕</button>' +
+        '</div>' +
+        '<form id="bm-rename-form" class="modal-body">' +
+          '<div class="field-group"><label>浏览器 / 设备信息</label><input id="bm-rn-browser" type="text" value="' + esc(snap.browser || '') + '" required /></div>' +
+          '<div class="field-group"><label>账号 / 备注标签（可选）</label><input id="bm-rn-label" type="text" value="' + esc(snap.label || '') + '" placeholder="例如 abocide / 工作电脑" /></div>' +
+          '<div id="bm-rn-err" class="error-banner" hidden></div>' +
+          '<div class="modal-footer">' +
+            '<button type="button" class="btn btn-ghost" data-close-modal>取消</button>' +
+            '<button type="submit" id="bm-rn-submit" class="btn btn-primary">保存</button>' +
+          '</div>' +
+        '</form>' +
+      '</div>'
+    );
+
+    const errEl = host.querySelector('#bm-rn-err');
+    const saveBtn = host.querySelector('#bm-rn-submit');
+    host.querySelectorAll('input').forEach(function (el) {
+      el.addEventListener('input', function () { state.hasUnsavedDraft = true; });
+    });
+
+    host.querySelector('#bm-rename-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      errEl.hidden = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = '上传中…';
+      const nextBrowser = host.querySelector('#bm-rn-browser').value.trim() || '浏览器书签';
+      const nextLabel = host.querySelector('#bm-rn-label').value.trim();
+      try {
+        await commitBookmarksChange(function (draftSnapshots) {
+          const target = draftSnapshots.find(function (x) { return x.id === sid; });
+          if (!target) return false;
+          target.browser = nextBrowser;
+          target.label = nextLabel;
+        }, 'chore(arkive): rename bookmark snapshot');
+        closeAllModals();
+        renderBookmarksTab();
+        toast('已更新卡片信息并同步');
       } catch (err) {
         state.hasUnsavedDraft = true;
         errEl.textContent = err.message || '保存失败';
@@ -1909,7 +1955,6 @@
           '<p class="muted-text">将仓库配置与 Token 用你的主密码加密打包成口令与二维码。新设备扫码或粘贴后输入主密码即可接入，无需手抄 Token。</p>' +
           '<div class="row-gap">' +
             '<button id="btn-gen-device-code" class="btn btn-primary">生成设置同步码 / 二维码</button>' +
-            '<button id="btn-gen-bm-ext-code" class="btn btn-ghost">生成扩展免密同步码（书签专用）</button>' +
           '</div>' +
         '</section>' +
 
@@ -1997,7 +2042,6 @@
     });
 
     $('btn-gen-device-code').addEventListener('click', openDeviceCodeExportModal);
-    $('btn-gen-bm-ext-code').addEventListener('click', openBookmarkExtCodeModal);
     $('btn-change-master').addEventListener('click', openChangeMasterModal);
     $('btn-view-history').addEventListener('click', openHistoryModal);
 
@@ -2320,39 +2364,6 @@
 
     qrMod.renderQrToContainer(host.querySelector('#dev-qr-box'), code, { size: 240, ecLevel: 'L' });
     host.querySelector('#btn-copy-dev-code').addEventListener('click', function () {
-      copyText(code, true);
-    });
-  }
-
-  function openBookmarkExtCodeModal() {
-    const payload = {
-      owner: state.config.owner,
-      repo: state.config.repo,
-      branch: state.config.branch || 'main',
-      pat: state.pat
-    };
-    const code = 'ARKIVEBM:' + cryptoMod.bytesToBase64(cryptoMod.utf8ToBytes(JSON.stringify(payload)));
-
-    const host = openModal(
-      '<div class="modal-card modal-sm">' +
-        '<div class="modal-header">' +
-          '<h2>书签扩展免密同步码</h2>' +
-          '<button class="icon-btn" data-close-modal>✕</button>' +
-        '</div>' +
-        '<div class="modal-body center-col">' +
-          '<p class="muted-text">仅用于本机浏览器书签扩展贴图或粘贴，<strong>无需输入主密码</strong>即可 1 秒对接（含单库访问 Token，请勿外传；你的动态码与笔记仍受主密码强加密保护）。</p>' +
-          '<div id="bm-ext-qr-box"></div>' +
-          '<textarea id="bm-ext-code-text" rows="3" readonly class="mono" style="width:100%">' + esc(code) + '</textarea>' +
-          '<div class="modal-footer">' +
-            '<button type="button" id="btn-copy-bm-ext-code" class="btn btn-primary">复制免密同步码</button>' +
-            '<button type="button" class="btn btn-ghost" data-close-modal>关闭</button>' +
-          '</div>' +
-        '</div>' +
-      '</div>'
-    );
-
-    qrMod.renderQrToContainer(host.querySelector('#bm-ext-qr-box'), code, { size: 240, ecLevel: 'L' });
-    host.querySelector('#btn-copy-bm-ext-code').addEventListener('click', function () {
       copyText(code, true);
     });
   }
